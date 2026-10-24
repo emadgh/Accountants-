@@ -1,5 +1,6 @@
 import { createEmptyAccountingData } from '../data';
 import type { AccountingData } from '../types';
+import { validateReservationChange } from './quote-reservations';
 import { businessActions } from './business';
 import { documentsActions } from './documents';
 import { financeActions } from './finance';
@@ -37,5 +38,10 @@ export function executeDomainOperation(data: AccountingData, action: string, arg
   if (typeof operation !== 'function') throw new Error('فرمان حسابداری شناخته‌شده نیست.');
   const result = (operation as (...values: unknown[]) => unknown)(...args);
   const next = Object.fromEntries(Object.entries(state).filter(([key, value]) => key !== 'hydrated' && typeof value !== 'function'));
-  return { data: next as unknown as AccountingData, result };
+  const nextData = next as unknown as AccountingData;
+  if ((result as { ok?: boolean } | undefined)?.ok !== false) {
+    const issue = validateReservationChange(nextData, data);
+    if (issue) return { data, result: { ok: false, code: 'RESERVATION_CONFLICT', message: issue } };
+  }
+  return { data: nextData, result };
 }

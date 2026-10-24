@@ -216,7 +216,7 @@ export async function POST(request: NextRequest) {
     try {
       const previous = await loadAccountingData();
       const baseline = previous || createEmptyAccountingData();
-      if (previous && commands.some((command) => command.type !== 'domain.execute' && /^(customers|invoices|returns|payments|checks|adjustments|products|stockMovements|journalEntries|moneyTransactions|accounts)\./.test(command.type))) {
+      if (previous && commands.some((command) => command.type !== 'domain.execute' && /^(customers|invoices|returns|payments|checks|adjustments|products|stockMovements|journalEntries|moneyTransactions|accounts|quotes)\./.test(command.type))) {
         return NextResponse.json({ error: 'برای ثبت مالی از فرمان عملیات استفاده کنید؛ نوشتن مستقیم سند یا گردش مجاز نیست.', code: 'DOMAIN_COMMAND_REQUIRED' }, { status: 400 });
       }
       let next = baseline;

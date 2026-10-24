@@ -4,7 +4,7 @@ import type { DomainCommand } from './domain/commands';
 import type { AccountingData } from './types';
 
 export const ACCOUNTING_PERSIST_KEY = 'accountants-web-v1';
-export const ACCOUNTING_SCHEMA_VERSION = 9;
+export const ACCOUNTING_SCHEMA_VERSION = 10;
 
 export type SnapshotReason = 'auto' | 'manual' | 'before-import' | 'before-restore' | 'before-clear' | 'migration';
 

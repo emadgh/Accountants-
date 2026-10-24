@@ -12,18 +12,30 @@ import {
 } from '../utils';
 
 import type { DomainContext } from './engine';
+import { quoteExpired, effectiveQuoteStatus, validateQuoteReservation } from './quote-reservations';
 import { mirrorDefaultProfile, normalizeAccountingData, normalizeBusinessSettings } from './shared';
 
-export function businessActions({ set, get, uid = randomUid }: DomainContext): Pick<import('./shared').AccountingState, 'upsertQuote' | 'setQuoteStatus' | 'convertQuoteToInvoice' | 'upsertProject' | 'addAttachment' | 'removeAttachment' | 'createBusinessProfile' | 'upsertBusinessProfile' | 'deleteBusinessProfile' | 'setDefaultBusinessProfile' | 'upsertCustomer' | 'deleteCustomer' | 'setSettings' | 'replaceAll' | 'resetAll'> {
+export function businessActions({ set, get, uid = randomUid }: DomainContext): Pick<import('./shared').AccountingState, 'upsertQuote' | 'setQuoteStatus' | 'expireQuotes' | 'convertQuoteToInvoice' | 'upsertProject' | 'addAttachment' | 'removeAttachment' | 'createBusinessProfile' | 'upsertBusinessProfile' | 'deleteBusinessProfile' | 'setDefaultBusinessProfile' | 'upsertCustomer' | 'deleteCustomer' | 'setSettings' | 'replaceAll' | 'resetAll'> {
   return {
+    expireQuotes: () => {
+      const state = get();
+      set({ quotes: state.quotes.map((quote) => effectiveQuoteStatus(quote) === 'expired' && quote.status !== 'expired' ? { ...quote, status: 'expired', updatedAt: new Date().toISOString() } : quote) });
+      return { ok: true };
+    },
     upsertQuote: (quote) => {
       const state = get();
       if (!state.customers.some((customer) => customer.id === quote.customerId)) return { ok: false, message: 'برای پیش‌فاکتور مشتری معتبر انتخاب کنید.' };
       if (!quote.number.trim() || !quote.items.length) return { ok: false, message: 'شماره و دست‌کم یک ردیف پیش‌فاکتور لازم است.' };
       if (state.quotes.some((item) => item.number === quote.number && item.id !== quote.id)) return { ok: false, message: 'شماره پیش‌فاکتور تکراری است.' };
       const existing = state.quotes.find((item) => item.id === quote.id);
-      if (existing?.status === 'converted') return { ok: false, message: 'پیش‌فاکتور تبدیل‌شده قابل ویرایش نیست.' };
-      const next = { ...quote, updatedAt: new Date().toISOString() };
+      if (existing?.status === 'converted' || existing?.linkedInvoiceId) return { ok: false, message: 'پیش‌فاکتور تبدیل‌شده قابل ویرایش نیست.' };
+      if (!['draft', 'issued', 'accepted', 'rejected', 'cancelled', 'expired'].includes(quote.status)) return { ok: false, message: 'وضعیت پیش‌فاکتور معتبر نیست.' };
+      if (quote.linkedInvoiceId) return { ok: false, message: 'ارتباط فاکتور فقط با فرمان تبدیل ایجاد می‌شود.' };
+      if (quote.items.some((item) => !item.description?.trim() || !Number.isFinite(item.qty) || item.qty <= 0 || !Number.isFinite(item.unitPrice) || item.unitPrice < 0)) return { ok: false, message: 'شرح، تعداد یا مبلغ پیش‌فاکتور معتبر نیست.' };
+      if (quoteExpired(quote) && (quote.status === 'issued' || quote.status === 'accepted')) return { ok: false, message: 'پایان اعتبار گذشته است؛ ابتدا اعتبار را تمدید کنید.' };
+      const issue = validateQuoteReservation(quote, state);
+      if (issue) return { ok: false, message: issue };
+      const next = { ...quote, reserveStock: Boolean(quote.reserveStock), updatedAt: new Date().toISOString() };
       set({ quotes: existing ? state.quotes.map((item) => item.id === quote.id ? next : item) : [next, ...state.quotes] });
       return { ok: true };
     },
@@ -32,7 +44,10 @@ export function businessActions({ set, get, uid = randomUid }: DomainContext): P
       const state = get();
       const quote = state.quotes.find((item) => item.id === id);
       if (!quote) return { ok: false, message: 'پیش‌فاکتور پیدا نشد.' };
-      if (quote.status === 'converted') return { ok: false, message: 'وضعیت پیش‌فاکتور تبدیل‌شده تغییر نمی‌کند.' };
+      if (quote.status === 'converted' && !(status === 'cancelled' && state.invoices.find((item) => item.id === quote.linkedInvoiceId)?.status === 'draft')) return { ok: false, message: 'پیش‌فاکتور تبدیل‌شده فقط تا قبل از قطعی‌شدن فاکتور قابل لغو رزرو است.' };
+      if (!['issued', 'accepted', 'rejected', 'cancelled'].includes(status)) return { ok: false, message: 'وضعیت مقصد معتبر نیست.' };
+      if ((status === 'issued' || status === 'accepted') && (quote.status === 'cancelled' || quote.status === 'rejected' || quote.status === 'expired' || quoteExpired(quote))) return { ok: false, message: 'برای بازگشایی ابتدا پیش‌فاکتور و اعتبار آن را ویرایش کنید.' };
+      if (status === 'accepted' && quote.status !== 'issued') return { ok: false, message: 'فقط پیش‌فاکتور صادرشده قابل پذیرش است.' };
       set({ quotes: state.quotes.map((item) => item.id === id ? { ...item, status, updatedAt: new Date().toISOString() } : item) });
       return { ok: true };
     },
@@ -43,6 +58,7 @@ export function businessActions({ set, get, uid = randomUid }: DomainContext): P
       if (!quote) return { ok: false, message: 'پیش‌فاکتور پیدا نشد.' };
       const linked = state.invoices.find((item) => item.id === quote.linkedInvoiceId || item.quoteId === id);
       if (linked) return { ok: true, invoice: linked };
+      if (quoteExpired(quote)) return { ok: false, message: 'پیش‌فاکتور منقضی شده است؛ ابتدا اعتبار را تمدید کنید.' };
       if (quote.status !== 'accepted') return { ok: false, message: 'فقط پیش‌فاکتور پذیرفته‌شده به فاکتور تبدیل می‌شود.' };
       if (!state.customers.some((customer) => customer.id === quote.customerId)) return { ok: false, message: 'مشتری پیش‌فاکتور دیگر معتبر نیست.' };
       const now = new Date().toISOString();

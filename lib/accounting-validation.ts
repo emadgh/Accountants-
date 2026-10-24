@@ -1,5 +1,6 @@
 import type { AccountingData } from './types';
 import { invoiceTotal, paymentIsEffective, settledForInvoice } from './utils';
+import { validateReservationChange } from './domain/quote-reservations';
 import { validationScope } from './domain/validation-scope';
 import { productKindForInvoice } from './domain/product-kind';
 
@@ -64,6 +65,8 @@ function hasActiveJournal(data: AccountingData, sourceType: string, sourceId: st
 
 export function validateAccountingData(data: AccountingData, previousData?: AccountingData): AccountingValidationResult {
   const scope = validationScope(data, previousData);
+  const reservationIssue = validateReservationChange(data, previousData);
+  if (reservationIssue) return { ok: false, message: reservationIssue };
   const groups: Array<[Array<{ id: string }>, string]> = [
     [data.customers, 'مشتری'], [data.products, 'کالا'], [data.invoices, 'فاکتور'], [data.returns, 'مرجوعی'],
     [data.payments, 'دریافت'], [data.checks, 'چک'], [data.adjustments, 'تعدیل'], [data.stockMovements, 'گردش انبار'],

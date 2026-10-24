@@ -28,10 +28,13 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 
+import { inventoryAvailability } from '@/lib/domain/quote-reservations';
+import { useReservationClock } from '@/hooks/use-reservation-clock';
 import { EmptyRow, PageHead, SearchBox } from './shared';
 export function ProductsView() {
   const submission = useAsyncSubmission();
-  const { products, customers, upsertProduct, deleteProduct, settings } = useAccountingStore(useShallow((state) => ({ products: state.products, customers: state.customers, upsertProduct: state.upsertProduct, deleteProduct: state.deleteProduct, settings: state.settings })));
+  const now = useReservationClock();
+  const { products, quotes, invoices, customers, upsertProduct, deleteProduct, settings } = useAccountingStore(useShallow((state) => ({ products: state.products, quotes: state.quotes, invoices: state.invoices, customers: state.customers, upsertProduct: state.upsertProduct, deleteProduct: state.deleteProduct, settings: state.settings })));
   const [q, setQ] = useState('');
   const [edit, setEdit] = useState<Product | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -60,17 +63,18 @@ export function ProductsView() {
     <Card>
       <CardHeader className="flex-wrap"><SearchBox value={q} onChange={setQ} /><div className="flex gap-2">{([['active', 'فعال'], ['archived', 'آرشیو'], ['all', 'همه']] as const).map(([key, label]) => <Button key={key} size="sm" variant={archiveFilter === key ? 'default' : 'outline'} onClick={() => setArchiveFilter(key)}>{label}</Button>)}</div></CardHeader>
       <div className="table-wrap"><DataTable className="data-table">
-        <thead><tr><th>کد / SKU</th><th>بارکد</th><th>نام</th><th>دسته</th><th>نوع</th><th>قیمت فروش</th><th>موجودی</th><th>وضعیت</th><th>عملیات</th></tr></thead>
+        <thead><tr><th>کد / SKU</th><th>بارکد</th><th>نام</th><th>دسته</th><th>نوع</th><th>قیمت فروش</th><th>موجودی واقعی</th><th>رزروشده</th><th>قابل فروش</th><th>وضعیت</th><th>عملیات</th></tr></thead>
         <tbody>
           {list.map((product) => <tr key={product.id}>
             <td className="font-bold">{product.code}{product.sku && <div className="text-[10px] text-slate-400">SKU: {product.sku}</div>}</td><td dir="ltr">{product.barcode || '—'}</td><td className="font-bold">{product.name}</td><td>{product.category || '—'}</td>
             <td><Badge className={product.kind === 'service' ? 'bg-violet-50 text-violet-700' : 'bg-sky-50 text-sky-700'}>{product.kind === 'service' ? 'خدمت' : 'کالا'}</Badge></td>
             <td className="font-bold">{money(product.salePrice)} <span className="text-[10px] text-slate-400">{settings.currency}</span></td>
             <td className={product.kind === 'product' && product.stock <= product.minStock ? 'font-black text-rose-600' : ''}>{product.kind === 'product' ? money(product.stock) + ' ' + product.unit : '—'}</td>
+            <td>{product.kind === 'product' ? money(inventoryAvailability({ products, quotes, invoices }, product.id, now).reserved) : '—'}</td><td>{product.kind === 'product' ? money(inventoryAvailability({ products, quotes, invoices }, product.id, now).available) : '—'}</td>
             <td><Badge className={product.archived ? 'bg-slate-100 text-slate-500' : 'bg-emerald-50 text-emerald-700'}>{product.archived ? 'آرشیو' : 'فعال'}</Badge></td>
             <td><div className="flex gap-1"><Button variant="ghost" size="icon" onClick={() => setSelectedProduct(product)} title="نمایش جزئیات" aria-label={'نمایش جزئیات ' + product.name}><Eye className="h-4 w-4" /></Button><Button variant="ghost" size="icon" onClick={() => startEdit(product)} title="ویرایش"><Edit3 className="h-4 w-4" /></Button><Button variant="ghost" size="icon" className={product.archived ? 'text-emerald-600' : 'text-amber-600'} onClick={() => { const result = upsertProduct({ ...product, archived: !product.archived }); if (!result.ok) notify(result.message || 'تغییر وضعیت کالا انجام نشد.', 'error'); }} title={product.archived ? 'فعال‌سازی' : 'آرشیو کردن'}><Archive className="h-4 w-4" /></Button><Button variant="ghost" size="icon" className="text-rose-600" onClick={async () => { if (await confirmDialog('این مورد حذف شود؟', { title: 'حذف کالا / خدمت', confirmLabel: 'حذف', danger: true })) { const result = await persistOperation(() => deleteProduct(product.id)); if (!result.ok) notify(result.message || 'حذف کالا / خدمت انجام نشد.', 'error'); } }} title="حذف"><Trash2 className="h-4 w-4" /></Button></div></td>
           </tr>)}
-          {!list.length && <EmptyRow cols={9} text="کالا یا خدمتی پیدا نشد." />}
+          {!list.length && <EmptyRow cols={11} text="کالا یا خدمتی پیدا نشد." />}
         </tbody>
       </DataTable></div>
     </Card>

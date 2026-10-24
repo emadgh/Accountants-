@@ -8,6 +8,8 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { DataTable } from '@/components/ui/data-table';
 
+import { useReservationClock } from '@/hooks/use-reservation-clock';
+import { quoteExpired, quoteReservationItems } from '@/lib/domain/quote-reservations';
 import { AppNavbarContent } from '@/components/app-navbar';
 import { buildViewHref } from '@/components/app-routes';
 import { NumberEdit } from '@/components/forms/document-number-edit';
@@ -57,12 +59,14 @@ function InvoiceAmount({ value, empty = false }: { value: number; empty?: boolea
 
 export function InvoiceEditor({ kind, invoiceId, projectId, mode, onRequestEdit, onBack }: { kind: InvoiceKind; invoiceId?: string | null; projectId?: string | null; mode: 'view' | 'edit'; onRequestEdit?: () => void; onBack?: () => void }) {
   const router = useRouter();
+  const reservationNow = useReservationClock();
   const submission = useAsyncSubmission();
-  const { invoices, customers, projects, products, payments, checks, adjustments, returns, settings, upsertBusinessProfile, upsertCustomer, reserveDocumentNumber, saveInvoiceDraft, setInvoiceTemplate, setInvoicePaperSize, finalizeInvoice, reviseInvoice, voidInvoice } = useAccountingStore(useShallow((state) => ({ invoices: state.invoices, customers: state.customers, projects: state.projects, products: state.products, payments: state.payments, checks: state.checks, adjustments: state.adjustments, returns: state.returns, settings: state.settings, upsertBusinessProfile: state.upsertBusinessProfile, upsertCustomer: state.upsertCustomer, reserveDocumentNumber: state.reserveDocumentNumber, saveInvoiceDraft: state.saveInvoiceDraft, setInvoiceTemplate: state.setInvoiceTemplate, setInvoicePaperSize: state.setInvoicePaperSize, finalizeInvoice: state.finalizeInvoice, reviseInvoice: state.reviseInvoice, voidInvoice: state.voidInvoice })));
+  const { invoices, quotes, customers, projects, products, payments, checks, adjustments, returns, settings, upsertBusinessProfile, upsertCustomer, reserveDocumentNumber, saveInvoiceDraft, setInvoiceTemplate, setInvoicePaperSize, finalizeInvoice, reviseInvoice, voidInvoice } = useAccountingStore(useShallow((state) => ({ invoices: state.invoices, quotes: state.quotes, customers: state.customers, projects: state.projects, products: state.products, payments: state.payments, checks: state.checks, adjustments: state.adjustments, returns: state.returns, settings: state.settings, upsertBusinessProfile: state.upsertBusinessProfile, upsertCustomer: state.upsertCustomer, reserveDocumentNumber: state.reserveDocumentNumber, saveInvoiceDraft: state.saveInvoiceDraft, setInvoiceTemplate: state.setInvoiceTemplate, setInvoicePaperSize: state.setInvoicePaperSize, finalizeInvoice: state.finalizeInvoice, reviseInvoice: state.reviseInvoice, voidInvoice: state.voidInvoice })));
   const initialProject = projectId ? projects.find((item) => item.id === projectId) : undefined;
   const initialProjectCustomer = initialProject ? customers.find((item) => item.id === initialProject.customerId) : undefined;
   const selectedInvoice = useMemo(() => invoices.find((i) => i.id === invoiceId), [invoices, invoiceId]);
   const [invoice, setInvoice] = useState<Invoice>(() => selectedInvoice ? structuredClone(selectedInvoice) : blankInvoice(kind, '', '', '', settings.defaultInvoiceTemplateId, settings.defaultInvoicePaperSize, initialProject, initialProjectCustomer));
+  const linkedQuote = quotes.find((quote) => quote.linkedInvoiceId === invoice.id);
   const existing = useMemo(() => invoices.find((item) => item.id === invoice.id), [invoices, invoice.id]);
   const [savedFlash, setSavedFlash] = useState(false);
   const [paymentAction, setPaymentAction] = useState<{ documentNumber: string } | null>(null);
@@ -366,6 +370,7 @@ export function InvoiceEditor({ kind, invoiceId, projectId, mode, onRequestEdit,
     setInvoice({
       ...invoice,
       id: uid('inv'),
+      quoteId: undefined,
       number: reserveDocumentNumber(invoice.kind),
       status: 'draft',
       date: todayIso(),
@@ -425,6 +430,7 @@ export function InvoiceEditor({ kind, invoiceId, projectId, mode, onRequestEdit,
     />}
 
     {isPartial && mode === 'edit' && <Alert className="invoice-editor-alert screen-only mx-auto max-w-[210mm] rounded-xl border-amber-200 bg-amber-50 text-amber-900"><AlertDescription>این فاکتور بخشی‌تسویه است. فقط توضیحات قابل تغییر است و ثبت آن به وارد کردن دلیل و تأیید Revision نیاز دارد.</AlertDescription></Alert>}
+    {isDraft && linkedQuote?.reserveStock && <Alert className="invoice-editor-alert screen-only mx-auto max-w-[210mm]"><AlertDescription>{quoteReservationItems({ products, quotes, invoices }, linkedQuote, reservationNow).length ? 'کالاهای این پیش‌نویس تا ' + formatPersianDate(linkedQuote.validUntil || '') + ' رزرو هستند؛ با قطعی‌شدن، رزرو به خروج کالا تبدیل می‌شود.' : quoteExpired(linkedQuote, reservationNow) ? 'اعتبار رزرو تمام شده است؛ ثبت قطعی به موجودی قابل فروش فعلی وابسته است.' : 'رزرو این پیش‌نویس لغو شده است؛ ثبت قطعی به موجودی قابل فروش فعلی وابسته است.'}</AlertDescription></Alert>}
     {isSettled && <Alert className="invoice-editor-alert screen-only mx-auto max-w-[210mm] rounded-xl border-emerald-200 bg-emerald-50 text-emerald-900"><AlertDescription>این فاکتور تسویه شده است و ویرایش آن غیرفعال است.</AlertDescription></Alert>}
 
     {!previewOpen && <Panel padding="sm" className="invoice-editor-tools screen-only mx-auto w-full max-w-[210mm]" spotlight={false}>
@@ -654,7 +660,7 @@ export function InvoiceEditor({ kind, invoiceId, projectId, mode, onRequestEdit,
         <thead><tr><th>شرح کالا</th><th>مقدار</th><th>واحد</th><th>قیمت واحد</th><th>مبلغ کل</th></tr></thead>
         <tbody>{invoice.items.map((item) => <tr key={item.id}>
           <td>
-            <div className="screen-only"><DocumentProductPicker value={item.productId || ''} products={products} onChange={(value) => chooseProduct(item.id, value)} placeholder="انتخاب کالا / خدمت..." searchPlaceholder="جستجوی نام یا کد..." inputClassName="h-8 border-transparent bg-transparent font-bold hover:border-sky-200" /></div>
+            <div className="screen-only"><DocumentProductPicker invoiceId={invoice.id} value={item.productId || ''} products={products} onChange={(value) => chooseProduct(item.id, value)} placeholder="انتخاب کالا / خدمت..." searchPlaceholder="جستجوی نام یا کد..." inputClassName="h-8 border-transparent bg-transparent font-bold hover:border-sky-200" /></div>
             <span className="print-only desc">{item.description || '—'}</span>
             {!item.productId && <input className="screen-editor invoice-inline-input desc" placeholder="شرح کالا یا خدمت" value={item.description} onChange={(e) => patchItem(item.id, { description: e.target.value })} />}
             <textarea className="screen-editor invoice-inline-textarea detail" placeholder="توضیحات ردیف..." value={item.details || ''} onChange={(e) => patchItem(item.id, { details: e.target.value })} />
@@ -683,7 +689,7 @@ export function InvoiceEditor({ kind, invoiceId, projectId, mode, onRequestEdit,
         <tbody>{invoice.items.map((item, index) => <tr key={item.id}>
           <td className="text-center font-bold">{index + 1}</td>
           <td>
-            <div className="screen-only"><DocumentProductPicker value={item.productId || ''} products={products} onChange={(value) => chooseProduct(item.id, value)} placeholder="انتخاب کالا / خدمت..." searchPlaceholder="جستجوی نام یا کد..." inputClassName="h-8 border-transparent bg-transparent font-bold hover:border-sky-200" /></div>
+            <div className="screen-only"><DocumentProductPicker invoiceId={invoice.id} value={item.productId || ''} products={products} onChange={(value) => chooseProduct(item.id, value)} placeholder="انتخاب کالا / خدمت..." searchPlaceholder="جستجوی نام یا کد..." inputClassName="h-8 border-transparent bg-transparent font-bold hover:border-sky-200" /></div>
             <span className="print-only desc">{item.description || (isOfficialTemplate ? '' : '—')}</span>
             {!item.productId && <input className="screen-editor invoice-inline-input desc" placeholder="شرح کالا یا خدمت" value={item.description} onChange={(e) => patchItem(item.id, { description: e.target.value })} />}
             <textarea className="screen-editor invoice-inline-textarea detail" placeholder="توضیحات ردیف..." value={item.details || ''} onChange={(e) => patchItem(item.id, { details: e.target.value })} />

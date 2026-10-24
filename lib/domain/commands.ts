@@ -9,7 +9,7 @@ export const DOMAIN_ACTIONS = [
   'deletePayment', 'upsertCheck', 'deleteCheck', 'repairPaymentInvoiceLinks',
   'addAdjustment', 'addStockAdjustment', 'upsertProduct', 'deleteProduct',
   'upsertAccount', 'deleteAccount', 'addMoneyTransaction', 'voidMoneyTransaction',
-  'convertQuoteToInvoice',
+  'convertQuoteToInvoice', 'upsertQuote', 'setQuoteStatus', 'expireQuotes',
 ] as const;
 export type DomainAction = typeof DOMAIN_ACTIONS[number];
 export type DomainCommand = { type: 'domain.execute'; action: DomainAction; args: unknown[]; seed: string };

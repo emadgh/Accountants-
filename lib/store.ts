@@ -23,7 +23,7 @@ export const useAccountingStore = create<AccountingState>()(
           return execution.result;
         } });
       }
-      for (const action of ['upsertQuote', 'setQuoteStatus', 'upsertProject', 'createBusinessProfile', 'upsertBusinessProfile', 'deleteBusinessProfile', 'setDefaultBusinessProfile', 'setSettings'] as const) {
+      for (const action of ['upsertProject', 'createBusinessProfile', 'upsertBusinessProfile', 'deleteBusinessProfile', 'setDefaultBusinessProfile', 'setSettings'] as const) {
         Object.assign(state, { [action]: (...args: unknown[]) => {
           const before = get();
           const execution = executeDomainOperation(before, action, args);

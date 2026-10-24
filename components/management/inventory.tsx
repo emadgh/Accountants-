@@ -20,6 +20,8 @@ import { formatPersianDate, todayIso } from '@/lib/standards';
 import { flushAccountingPersistence } from '@/lib/storage';
 import { useAccountingStore } from '@/lib/store';
 import type { InvoiceKind } from '@/lib/types';
+import { inventoryAvailability } from '@/lib/domain/quote-reservations';
+import { useReservationClock } from '@/hooks/use-reservation-clock';
 import { money } from '@/lib/utils';
 import {
   AlertTriangle, Archive,
@@ -33,8 +35,9 @@ import { useState } from 'react';
 import { EmptyRow, PageHead, SearchBox, stockMovementLabel } from './shared';
 export function InventoryView({ onOpenInvoice }: { onOpenInvoice?: (invoiceId: string, kind: InvoiceKind) => void }) {
   const submission = useAsyncSubmission();
+  const now = useReservationClock();
   const tableDensity = useTableDensity();
-  const { products, stockMovements, addStockAdjustment, settings } = useAccountingStore(useShallow((state) => ({ products: state.products, stockMovements: state.stockMovements, addStockAdjustment: state.addStockAdjustment, settings: state.settings })));
+  const { products, quotes, invoices, stockMovements, addStockAdjustment, settings } = useAccountingStore(useShallow((state) => ({ products: state.products, quotes: state.quotes, invoices: state.invoices, stockMovements: state.stockMovements, addStockAdjustment: state.addStockAdjustment, settings: state.settings })));
   const [q, setQ] = useState('');
   const [cardexProductId, setCardexProductId] = useState<string | null>(null);
   const [adjustOpen, setAdjustOpen] = useState(false);
@@ -104,19 +107,20 @@ export function InventoryView({ onOpenInvoice }: { onOpenInvoice?: (invoiceId: s
     <Card>
       <CardHeader className="flex-wrap"><SearchBox value={q} onChange={setQ} /><Badge className="bg-sky-50 text-sky-700">انبار اصلی · main</Badge></CardHeader>
       <div className="table-wrap"><DataTable className="data-table min-w-[980px]">
-        <thead><tr><th>کد</th><th>کالا</th><th>واحد</th><th>موجودی</th><th>حداقل</th><th>میانگین موزون</th><th>ارزش موجودی</th><th>وضعیت</th><th>عملیات</th></tr></thead>
+        <thead><tr><th>کد</th><th>کالا</th><th>واحد</th><th>موجودی واقعی</th><th>رزروشده</th><th>قابل فروش</th><th>حداقل</th><th>میانگین موزون</th><th>ارزش موجودی</th><th>وضعیت</th><th>عملیات</th></tr></thead>
         <tbody>
           {list.map((product) => {
+            const stock = inventoryAvailability({ products, quotes, invoices }, product.id, now);
             const average = Number(product.averageCost ?? product.buyPrice ?? 0);
             return <tr key={product.id}>
               <td>{product.code}</td><td className="font-bold">{product.name}</td><td>{product.unit}</td>
-              <td className="font-black">{money(product.stock)}</td><td>{money(product.minStock)}</td>
+              <td className="font-black">{money(stock.physical)}</td><td className="text-sky-700">{money(stock.reserved)}</td><td className="font-bold">{money(stock.available)}</td><td>{money(product.minStock)}</td>
               <td>{money(average)} {settings.currency}</td><td className="font-bold">{money(product.stock * average)}</td>
               <td>{product.stock <= product.minStock ? <Badge className="bg-rose-50 text-rose-700">نیاز به تامین</Badge> : <Badge className="bg-emerald-50 text-emerald-700">مناسب</Badge>}</td>
               <td><div className="flex gap-1"><Button variant="ghost" size="sm" onClick={() => setCardexProductId(product.id)}><Archive className="h-4 w-4" /> کاردکس</Button><Button variant="ghost" size="sm" onClick={() => startAdjustment(product.id)}><Edit3 className="h-4 w-4" /> اصلاح</Button></div></td>
             </tr>;
           })}
-          {!list.length && <EmptyRow cols={9} text="کالایی برای نمایش نیست." />}
+          {!list.length && <EmptyRow cols={11} text="کالایی برای نمایش نیست." />}
         </tbody>
       </DataTable></div>
     </Card>

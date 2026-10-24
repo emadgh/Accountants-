@@ -11,7 +11,7 @@ export type PaymentMethod = 'cash' | 'card' | 'check';
 export type PaymentDirection = 'receipt' | 'payment';
 export type CheckStatus = 'pending' | 'cleared' | 'bounced';
 export type DocumentSequenceKey = 'sale' | 'purchase' | 'receipt' | 'payment' | 'check' | 'quote';
-export type QuoteStatus = 'draft' | 'issued' | 'accepted' | 'rejected' | 'converted';
+export type QuoteStatus = 'draft' | 'issued' | 'accepted' | 'rejected' | 'converted' | 'cancelled' | 'expired';
 export type ProjectStatus = 'in-progress' | 'awaiting-approval' | 'completed' | 'cancelled';
 
 export interface DocumentSequenceConfig {
@@ -128,6 +128,8 @@ export interface Quote {
   businessProfileId: string;
   date: string;
   validUntil?: string;
+  /** Opt-in reservation; legacy quotes default to false. */
+  reserveStock?: boolean;
   items: InvoiceItem[];
   discount: number;
   tax: number;

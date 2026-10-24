@@ -356,7 +356,10 @@ export function documentsActions({ set, get, uid = randomUid }: DomainContext): 
       if (previous.status !== 'draft') {
         return { ok: false, message: 'فاکتور قطعی یا ابطال‌شده حذف نمی‌شود. برای اسناد قطعی از ابطال استفاده کنید.' };
       }
-      set({ invoices: state.invoices.filter((item) => item.id !== id) });
+      set({
+        invoices: state.invoices.filter((item) => item.id !== id),
+        quotes: state.quotes.map((quote) => quote.linkedInvoiceId === id ? { ...quote, status: 'cancelled', linkedInvoiceId: undefined, updatedAt: new Date().toISOString() } : quote),
+      });
       return { ok: true };
     },
 

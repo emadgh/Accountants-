@@ -29,7 +29,7 @@ export interface DialogContentProps extends React.ComponentPropsWithoutRef<typeo
   showCloseButton?: boolean;
 }
 
-export function DialogContent({ className, children, showCloseButton = true, style, ...props }: DialogContentProps) {
+export function DialogContent({ className, children, showCloseButton = true, style, onInteractOutside, ...props }: DialogContentProps) {
   return (
     <DialogPortal>
       <DialogOverlay />
@@ -42,6 +42,15 @@ export function DialogContent({ className, children, showCloseButton = true, sty
         )}
         style={{ ...getDialogAnimationStyle('dialog'), ...style }}
         {...props}
+        onInteractOutside={(event) => {
+          // react-multi-date-picker portals its calendar outside the dialog DOM.
+          // Treat calendar interaction as part of the dialog so selecting a date
+          // does not dismiss the payment or settlement form.
+          if (event.target instanceof Element && event.target.closest('.rmdp-wrapper')) {
+            event.preventDefault();
+          }
+          onInteractOutside?.(event);
+        }}
       >
         {children}
         {showCloseButton && (

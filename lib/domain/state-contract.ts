@@ -26,6 +26,7 @@ export type AccountingState = AccountingData & {
   hydrated: boolean;
   setHydrated: (v: boolean) => void;
   reserveDocumentNumber: (key: DocumentSequenceKey) => string;
+  expireQuotes: () => OperationResult;
   upsertQuote: (quote: Quote) => OperationResult;
   setQuoteStatus: (id: string, status: Quote['status']) => OperationResult;
   convertQuoteToInvoice: (id: string) => StoreOperationResult;

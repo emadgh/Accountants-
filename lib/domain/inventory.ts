@@ -57,7 +57,8 @@ export function inventoryActions({ set, get, uid = randomUid }: DomainContext): 
       const used =
         state.invoices.some((invoice) => invoice.items.some((item) => item.productId === id)) ||
         state.returns.some((document) => document.items.some((item) => item.productId === id)) ||
-        state.stockMovements.some((movement) => movement.productId === id);
+        state.stockMovements.some((movement) => movement.productId === id) ||
+        state.quotes.some((quote) => quote.items.some((item) => item.productId === id));
       if (used) {
         return { ok: false, message: 'این کالا/خدمت دارای سابقه سند یا کاردکس است و برای حفظ یکپارچگی سوابق قابل حذف نیست.' };
       }
