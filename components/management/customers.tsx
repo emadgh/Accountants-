@@ -1,4 +1,7 @@
 'use client';
+import { archivedCustomersLabel, groupCustomers } from '@/lib/customer-groups';
+import { useUrlValue } from '@/hooks/use-url-value';
+import { RecordAction, RecordRow } from '@/components/ui/record-row';
 import { AccountingRecoveryNotice } from '@/components/accounting-recovery-notice';
 import { useAsyncSubmission } from '@/hooks/use-persisted-action';
 import { useShallow } from 'zustand/react/shallow';
@@ -34,17 +37,18 @@ import { EmptyRow, PageHead, SearchBox } from './shared';
 export function CustomersView({ onOpenLedger }: { onOpenLedger?: (customerId: string) => void }) {
   const submission = useAsyncSubmission();
   const { customers, invoices, returns, payments, checks, adjustments, upsertCustomer, deleteCustomer, settings } = useAccountingStore(useShallow((state) => ({ customers: state.customers, invoices: state.invoices, returns: state.returns, payments: state.payments, checks: state.checks, adjustments: state.adjustments, upsertCustomer: state.upsertCustomer, deleteCustomer: state.deleteCustomer, settings: state.settings })));
-  const [q, setQ] = useState('');
+  const [q, setQ] = useUrlValue<string>('q', '');
   const [edit, setEdit] = useState<Customer | null>(null);
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [open, setOpen] = useState(false);
   const [formError, setFormError] = useState('');
   const customerDraft = useUnsavedDraft<Customer>('طرف حساب');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'archived'>('active');
+  const [statusFilter, setStatusFilter] = useUrlValue<'all' | 'active' | 'archived'>('status', 'active', (value) => value === 'archived' || value === 'all' ? value : 'active');
   const list = customers.filter((customer) =>
     (statusFilter === 'all' || customer.status === statusFilter) &&
     (customer.name + ' ' + customer.phone + ' ' + customer.code).toLowerCase().includes(q.toLowerCase())
   );
+  const { active, archived } = groupCustomers(list);
   const balance = (customer: Customer) => customerNetBalance(customer.id, invoices, payments, checks, adjustments, customer.openingBalance || 0, returns);
   const startEdit = (customer?: Customer) => {
     const draft: Customer = customer ? { ...customer } : {
@@ -96,11 +100,11 @@ export function CustomersView({ onOpenLedger }: { onOpenLedger?: (customerId: st
       <div className="table-wrap"><DataTable className="data-table">
         <thead><tr><th>کد</th><th>نام</th><th>نوع</th><th>وضعیت</th><th>تلفن</th><th>آدرس</th><th>مانده حساب</th><th>عملیات</th></tr></thead>
         <tbody>
-          {list.map((customer) => {
+          {[...active, ...archived].flatMap((customer, index) => {
             const currentBalance = balance(customer);
-            return <tr key={customer.id}>
+            const row = <RecordRow key={customer.id} onOpen={() => setSelectedCustomer(customer)}>
               <td className="font-bold">{customer.code}</td>
-              <td className="font-bold">{customer.name}</td>
+              <td><RecordAction onOpen={() => setSelectedCustomer(customer)}>{customer.name}</RecordAction></td>
               <td>{customer.kind === 'customer' ? 'مشتری' : customer.kind === 'supplier' ? 'تامین‌کننده' : 'هر دو'}</td>
               <td><Badge className={customer.status === 'archived' ? 'bg-slate-100 text-slate-600' : 'bg-emerald-50 text-emerald-700'}>{customer.status === 'archived' ? 'آرشیو' : 'فعال'}</Badge></td>
               <td><span dir="rtl">{customer.phone || '—'}</span></td>
@@ -115,7 +119,10 @@ export function CustomersView({ onOpenLedger }: { onOpenLedger?: (customerId: st
                 <Button variant="ghost" size="icon" className={customer.status === 'archived' ? 'text-emerald-600' : 'text-amber-600'} onClick={() => upsertCustomer({ ...customer, status: customer.status === 'archived' ? 'active' : 'archived' })} title={customer.status === 'archived' ? 'بازگردانی' : 'آرشیو کردن'}>{customer.status === 'archived' ? <Check className="h-4 w-4" /> : <Archive className="h-4 w-4" />}</Button>
                 <Button variant="ghost" size="icon" className="text-rose-600" onClick={async () => { if (await confirmDialog('طرف حساب حذف شود؟', { title: 'حذف طرف حساب', confirmLabel: 'حذف', danger: true })) { const result = await persistOperation(() => deleteCustomer(customer.id)); if (!result.ok) notify(result.message || 'حذف طرف حساب انجام نشد.', 'error'); } }} title="حذف"><Trash2 className="h-4 w-4" /></Button>
               </div></td>
-            </tr>;
+            </RecordRow>;
+            return index === active.length && archived.length > 0
+              ? [<tr key="archived-heading"><th scope="colgroup" colSpan={8} className="bg-slate-50 text-right">{archivedCustomersLabel}</th></tr>, row]
+              : [row];
           })}
           {!list.length && <EmptyRow cols={8} text="طرف حسابی پیدا نشد." />}
         </tbody>

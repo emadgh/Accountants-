@@ -4,7 +4,7 @@ import { strFromU8, unzipSync } from 'fflate';
 import { inspectZipArchive } from './zip-limits';
 import { buildOpeningJournal, normalizeAccounts } from './accounting';
 import { createEmptyAccountingData } from './data';
-import { invoiceTotal, settledForInvoice } from './utils';
+import { withInvoiceStatuses } from './domain/invoice-engine';
 import { productKindForInvoice } from './domain/product-kind';
 
 const MAX_BACKUP_ARCHIVE_BYTES = 200 * 1024 * 1024;
@@ -201,14 +201,7 @@ function validateAccountingShape(raw: unknown): AccountingData {
     data.journalEntries.push(...buildOpeningJournal(data, accounts).filter((entry) => !existingSources.has(`${entry.sourceType}:${entry.sourceId}`)));
   }
   // Older exports sometimes carried payment state separately from invoice state.
-  data.invoices = data.invoices.map((invoice) => {
-    if (invoice.status === 'draft' || invoice.status === 'void') return invoice;
-    const returned = data.returns.filter((document) => document.originalInvoiceId === invoice.id && document.status === 'final')
-      .reduce((sum, document) => sum + Number(document.totalAmount || 0), 0);
-    const settled = settledForInvoice(invoice, data.payments, data.checks);
-    const remaining = Math.max(0, invoiceTotal(invoice) - returned);
-    return { ...invoice, status: remaining <= 0.01 || settled >= remaining - 0.01 ? 'settled' as const : settled > 0.01 ? 'partial' as const : 'final' as const };
-  });
+  data.invoices = withInvoiceStatuses(data.invoices, data.payments, data.checks, data.returns, data.adjustments);
   return data;
 }
 

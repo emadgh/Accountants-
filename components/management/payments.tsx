@@ -1,4 +1,8 @@
 'use client';
+import { useUrlValue } from '@/hooks/use-url-value';
+import { RecordAction, RecordRow } from '@/components/ui/record-row';
+import { useRecordId } from '@/hooks/use-record-id';
+import { buildViewHref } from '@/components/app-routes';
 import { AccountingRecoveryNotice } from '@/components/accounting-recovery-notice';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -7,8 +11,8 @@ import { DataTable } from '@/components/ui/data-table';
 import { usePersistedAction } from '@/hooks/use-persisted-action';
 import { paymentCapacity } from '@/lib/domain/payment-capacity';
 import { persistOperation } from '@/lib/operation-result';
+import { paymentAllocations } from '@/lib/payment-allocations';
 
-import { InvoicePaymentHistoryButton } from '@/components/invoice-payment-history';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardHeader } from '@/components/ui/card';
@@ -29,13 +33,19 @@ import {
 import { useState } from 'react';
 
 import { EmptyRow, PageHead, SearchBox } from './shared';
+import { LedgerInvoicePicker } from './ledger-invoice-picker';
+import { PaymentAllocationLinks } from './payment-allocation-links';
 export function PaymentsView() {
   const submission = usePersistedAction();
-  const { payments, customers, invoices, checks, returns, reserveDocumentNumber, addPayment, deletePayment, settings } = useAccountingStore(useShallow((state) => ({ payments: state.payments, customers: state.customers, invoices: state.invoices, checks: state.checks, returns: state.returns, reserveDocumentNumber: state.reserveDocumentNumber, addPayment: state.addPayment, deletePayment: state.deletePayment, settings: state.settings })));
+  const { payments, customers, invoices, checks, returns, adjustments, reserveDocumentNumber, addPayment, deletePayment, settings } = useAccountingStore(useShallow((state) => ({ payments: state.payments, customers: state.customers, invoices: state.invoices, checks: state.checks, returns: state.returns, adjustments: state.adjustments, reserveDocumentNumber: state.reserveDocumentNumber, addPayment: state.addPayment, deletePayment: state.deletePayment, settings: state.settings })));
   const [open, setOpen] = useState(false);
   const [formError, setFormError] = useState('');
-  const [selectedPayment, setSelectedPayment] = useState<Payment | null>(null);
-  const [q, setQ] = useState('');
+  const [allocatingId, setAllocatingId] = useState<string | null>(null);
+  const allocating = payments.find((payment) => payment.id === allocatingId);
+  const [paymentId, selectPayment] = useRecordId();
+  const selectedPayment = payments.find((payment) => payment.id === paymentId);
+  const setSelectedPayment = (payment: Payment | null) => selectPayment(payment?.id ?? null);
+  const [q, setQ] = useUrlValue<string>('q', '');
   const emptyPayment = (direction: Payment['direction'] = 'receipt', documentNumber = ''): Payment => ({
     id: uid('pay'),
     documentNumber,
@@ -60,6 +70,7 @@ export function PaymentsView() {
   const customerName = (id: string) => customers.find((customer) => customer.id === id)?.name || '—';
   const invoiceFor = (payment: Payment) => payment.invoiceId ? invoices.find((invoice) => invoice.id === payment.invoiceId) : undefined;
   const directionOf = (payment: Payment) => resolvedPaymentDirection(payment, invoiceFor(payment));
+  const detailCheck = checks.find((check) => check.id === selectedPayment?.checkId);
 
   const list = payments.filter((payment) =>
     (customerName(payment.customerId) + ' ' + payment.documentNumber + ' ' + (payment.reference || '') + ' ' + (directionOf(payment) === 'receipt' ? 'دریافت' : 'پرداخت'))
@@ -70,13 +81,13 @@ export function PaymentsView() {
   const invoiceOptions = invoices.filter((invoice) =>
     invoice.status !== 'draft' &&
     invoice.status !== 'void' &&
-    invoiceOutstandingAmount(invoice, payments, checks, returns) > 0 &&
+    invoiceOutstandingAmount(invoice, payments, checks, returns, adjustments) > 0 &&
     invoice.kind === (form.direction === 'receipt' ? 'sale' : 'purchase') &&
     (!form.customerId || invoice.customerId === form.customerId)
   );
 
   const selectedInvoice = invoices.find((item) => item.id === form.invoiceId);
-  const capacity = selectedInvoice ? paymentCapacity(selectedInvoice, { payments, checks, returns }) : undefined;
+  const capacity = selectedInvoice ? paymentCapacity(selectedInvoice, { payments, checks, returns, adjustments }) : undefined;
 
   const selectInvoice = (invoiceId: string) => {
     if (!invoiceId) {
@@ -86,7 +97,7 @@ export function PaymentsView() {
     const invoice = invoices.find((item) => item.id === invoiceId);
     if (!invoice) return;
     const direction: Payment['direction'] = invoice.kind === 'sale' ? 'receipt' : 'payment';
-    const remaining = paymentCapacity(invoice, { payments, checks, returns }).available;
+    const remaining = paymentCapacity(invoice, { payments, checks, returns, adjustments }).available;
     setForm({
       ...form,
       invoiceId: invoice.id,
@@ -117,31 +128,32 @@ export function PaymentsView() {
         <thead><tr><th>شماره سند</th><th>تاریخ</th><th>نوع</th><th>طرف حساب</th><th>روش</th><th>فاکتور</th><th>مبلغ</th><th>وضعیت اثر</th><th>مرجع</th><th>عملیات</th></tr></thead>
         <tbody>
           {list.map((payment) => {
-            const invoice = invoiceFor(payment);
             const direction = directionOf(payment);
             const check = payment.checkId ? checks.find((item) => item.id === payment.checkId) : undefined;
             const effective = effectivePaymentAmount(payment, checks) > 0;
-            return <tr key={payment.id}>
-              <td className="font-black">{payment.documentNumber}</td>
+            const allocations = paymentAllocations(payment);
+            const canAllocate = effective || check?.status === 'pending' || allocations.length > 0;
+            return <RecordRow key={payment.id} onOpen={() => setSelectedPayment(payment)}>
+              <td><RecordAction onOpen={() => setSelectedPayment(payment)}>{payment.documentNumber}</RecordAction></td>
               <td>{formatPersianDate(payment.date)}</td>
               <td><Badge className={direction === 'receipt' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}>{direction === 'receipt' ? 'دریافت' : 'پرداخت'}</Badge></td>
               <td className="font-bold">{customerName(payment.customerId)}</td>
               <td>{payment.method === 'cash' ? 'نقدی' : payment.method === 'card' ? 'کارت / واریز' : 'چک'}</td>
-              <td>{invoice ? <div className="flex flex-wrap items-center gap-1.5"><span>{invoice.number}</span><InvoicePaymentHistoryButton invoiceId={invoice.id} /></div> : '—'}</td>
+              <td>{allocations.length ? <PaymentAllocationLinks payment={payment} invoices={invoices} currency={settings.currency} showHistory /> : '—'}</td>
               <td className={direction === 'receipt' ? 'font-black text-emerald-700' : 'font-black text-rose-700'}>{money(payment.amount)} {settings.currency}</td>
               <td>{payment.method !== 'check' ? <Badge className="bg-emerald-50 text-emerald-700">اعمال‌شده</Badge> : effective ? <Badge className="bg-emerald-50 text-emerald-700">وصول / پاس شده</Badge> : <Badge className={check?.status === 'bounced' ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-700'}>{check?.status === 'bounced' ? 'برگشتی؛ بدون اثر' : check ? 'در انتظار؛ بدون اثر' : 'چک نامعتبر'}</Badge>}</td>
-              <td>{payment.reference || check?.number || '—'}</td>
-              <td><div className="flex gap-1">
+              <td><RecordAction href={check ? buildViewHref('checks', { checkId: check.id }) : undefined}>{payment.reference || check?.number || '—'}</RecordAction></td>
+              <td><div className="flex flex-wrap items-center gap-1">
+                {canAllocate && <Button type="button" variant="outline" size="sm" onClick={() => setAllocatingId(payment.id)}>تخصیص {direction === 'receipt' ? 'دریافت' : 'پرداخت'}</Button>}
                 <Button variant="ghost" size="icon" onClick={() => setSelectedPayment(payment)} title="نمایش جزئیات" aria-label={'نمایش جزئیات سند ' + payment.documentNumber}><Eye className="h-4 w-4" /></Button>
                 <Button variant="ghost" size="icon" className="text-rose-600" title="حذف تراکنش" onClick={async () => {
-                  const linkedInvoice = invoiceFor(payment);
-                  const currentBalance = linkedInvoice ? invoiceOutstandingAmount(linkedInvoice, payments, checks, returns) : null;
-                  const balanceAfterRemoval = linkedInvoice
-                    ? invoiceOutstandingAmount(linkedInvoice, payments.filter((item) => item.id !== payment.id), checks, returns)
-                    : null;
-                  const impact = linkedInvoice
-                    ? `مانده فاکتور ${linkedInvoice.number}: اکنون ${money(currentBalance!)} و پس از حذف ${money(balanceAfterRemoval!)} ${settings.currency}.`
-                    : 'این سند به فاکتوری متصل نیست و حذف آن مانده فاکتور را تغییر نمی‌دهد.';
+                  const otherPayments = payments.filter((item) => item.id !== payment.id);
+                  const impact = allocations.flatMap(({ invoiceId }) => {
+                    const invoice = invoices.find((item) => item.id === invoiceId);
+                    if (!invoice) return [];
+                    const nextBalance = invoiceOutstandingAmount(invoice, otherPayments, checks, returns, adjustments);
+                    return [`ماندهٔ فاکتور ${invoice.number} پس از حذف ${money(nextBalance, 4)} ${settings.currency} خواهد بود.`];
+                  }).join(' ');
                   const reason = await promptDialog(
                     `حذف سند ${payment.documentNumber}. ${impact} در صورت ثبت حسابداری، سند معکوس ایجاد می‌شود. دلیل حذف را وارد کنید:`,
                     { title: 'حذف تراکنش', confirmLabel: 'حذف و ثبت دلیل', danger: true, placeholder: 'دلیل حذف...' }
@@ -151,7 +163,7 @@ export function PaymentsView() {
                   if (!result.ok) notify(result.message || 'حذف تراکنش انجام نشد.', 'error');
                 }}><Trash2 className="h-4 w-4" /></Button>
               </div></td>
-            </tr>;
+            </RecordRow>;
           })}
           {!list.length && <EmptyRow cols={10} text="تراکنشی ثبت نشده است." />}
         </tbody>
@@ -179,10 +191,10 @@ export function PaymentsView() {
           </Field>
           <Field label="فاکتور مرتبط">
             <select className="h-10 w-full rounded-xl border border-slate-200 px-3 text-sm" value={form.invoiceId || ''} onChange={(e) => selectInvoice(e.target.value)}>
-              <option value="">بدون اتصال</option>{invoiceOptions.map((invoice) => <option key={invoice.id} value={invoice.id}>{invoice.kind === 'sale' ? 'فروش' : 'خرید'} {invoice.number} — مانده {money(invoiceOutstandingAmount(invoice, payments, checks, returns))}</option>)}
+              <option value="">بدون اتصال</option>{invoiceOptions.map((invoice) => <option key={invoice.id} value={invoice.id}>{invoice.kind === 'sale' ? 'فروش' : 'خرید'} {invoice.number} — مانده {money(invoiceOutstandingAmount(invoice, payments, checks, returns, adjustments))}</option>)}
             </select>
           </Field>
-          <PaymentFields value={form} onChange={setForm} data={{ invoices, payments, checks, returns }} currency={settings.currency} disabled={submission.busy} />
+          <PaymentFields value={form} onChange={setForm} data={{ invoices, payments, checks, returns, adjustments }} currency={settings.currency} disabled={submission.busy} />
           <div className="flex justify-end gap-2 sm:col-span-2"><Button variant="outline" onClick={() => setOpen(false)}>انصراف</Button><Button disabled={submission.busy || !form.customerId || form.amount <= 0 || (capacity !== undefined && form.amount > capacity.available + 0.0001) || (form.method === 'check' && !form.checkId)} onClick={() => void submit()}>ثبت {form.direction === 'receipt' ? 'دریافت' : 'پرداخت'}</Button></div>
         </div>
       </DialogContent>
@@ -195,14 +207,15 @@ export function PaymentsView() {
       fields={selectedPayment ? [
         { label: 'نوع', value: directionOf(selectedPayment) === 'receipt' ? 'دریافت' : 'پرداخت' },
         { label: 'تاریخ', value: formatPersianDate(selectedPayment.date) },
-        { label: 'طرف حساب', value: customerName(selectedPayment.customerId) },
-        { label: 'فاکتور', value: invoiceFor(selectedPayment)?.number || 'بدون اتصال' },
+        { label: 'طرف حساب', value: <RecordAction href={buildViewHref('ledger', { customerId: selectedPayment.customerId })}>{customerName(selectedPayment.customerId)}</RecordAction> },
+        { label: 'فاکتورهای مرتبط', value: paymentAllocations(selectedPayment).length ? <PaymentAllocationLinks payment={selectedPayment} invoices={invoices} currency={settings.currency} /> : 'بدون تخصیص' },
         { label: 'روش', value: selectedPayment.method === 'cash' ? 'نقدی' : selectedPayment.method === 'card' ? 'کارت / واریز' : 'چک' },
         { label: 'مبلغ', value: money(selectedPayment.amount) + ' ' + settings.currency },
         { label: 'شماره پیگیری / مرجع', value: selectedPayment.reference },
-        { label: 'شماره چک', value: selectedPayment.checkId ? checks.find((item) => item.id === selectedPayment.checkId)?.number : '—' },
+        { label: 'شماره چک', value: detailCheck && <RecordAction href={buildViewHref('checks', { checkId: detailCheck.id })}>{detailCheck.number}</RecordAction> },
       ] : []}
     />
+    {allocating && <LedgerInvoicePicker key={allocating.id} payment={allocating} currency={settings.currency} onClose={() => setAllocatingId(null)} />}
   </div>;
 }
 

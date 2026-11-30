@@ -3,6 +3,9 @@ import { AccountingRecoveryNotice } from '@/components/accounting-recovery-notic
 import { useShallow } from 'zustand/react/shallow';
 
 import { DataTable } from '@/components/ui/data-table';
+import { RecordAction, RecordRow } from '@/components/ui/record-row';
+import { RecordDetailsDialog } from '@/components/ui/record-details-dialog';
+import { buildViewHref, invoiceViewHref } from '@/components/app-routes';
 
 import { AppNavbarContent } from '@/components/app-navbar';
 import { MoneyTransactionFields } from '@/components/forms/money-transaction-fields';
@@ -19,25 +22,28 @@ import { confirmDialog,notify,promptDialog } from '@/lib/feedback';
 import { persistOperation } from '@/lib/operation-result';
 import { formatPersianDate,todayIso } from '@/lib/standards';
 import { useAccountingStore } from '@/lib/store';
-import type { Account,AccountType,MoneyTransaction } from '@/lib/types';
+import type { Account,AccountType,JournalEntry,MoneyTransaction } from '@/lib/types';
 import { money,uid } from '@/lib/utils';
 import { Ban,BookOpenCheck,Landmark,Plus,Scale,WalletCards } from 'lucide-react';
 import { useMemo,useState } from 'react';
 
 type Tab = 'accounts' | 'journal' | 'money';
+type Detail = { kind: 'account' | 'journal' | 'money'; id: string };
 
 export function AccountingCoreView() {
   const submission = usePersistedAction();
   const { accounts,
     journalEntries,
     moneyTransactions,
+    invoices,
     settings,
     upsertAccount,
     deleteAccount,
     addMoneyTransaction,
-    voidMoneyTransaction, } = useAccountingStore(useShallow((state) => ({ accounts: state.accounts, journalEntries: state.journalEntries, moneyTransactions: state.moneyTransactions, settings: state.settings, upsertAccount: state.upsertAccount, deleteAccount: state.deleteAccount, addMoneyTransaction: state.addMoneyTransaction, voidMoneyTransaction: state.voidMoneyTransaction })));
+    voidMoneyTransaction, } = useAccountingStore(useShallow((state) => ({ accounts: state.accounts, journalEntries: state.journalEntries, moneyTransactions: state.moneyTransactions, invoices: state.invoices, settings: state.settings, upsertAccount: state.upsertAccount, deleteAccount: state.deleteAccount, addMoneyTransaction: state.addMoneyTransaction, voidMoneyTransaction: state.voidMoneyTransaction })));
 
   const [tab, setTab] = useState<Tab>('accounts');
+  const [detail, setDetail] = useState<Detail | null>(null);
   const [accountOpen, setAccountOpen] = useState(false);
   const [accountDraft, setAccountDraft] = useState<Account>(() => blankAccount());
   const [moneyOpen, setMoneyOpen] = useState(false);
@@ -54,6 +60,23 @@ export function AccountingCoreView() {
     () => accounts.map((account) => ({ account, balance: accountBalance(account, journalEntries) })),
     [accounts, journalEntries]
   );
+  const accountDetail = detail?.kind === 'account' ? trialBalance.find(({ account }) => account.id === detail.id) : undefined;
+  const journalDetail = detail?.kind === 'journal' ? journalEntries.find((entry) => entry.id === detail.id) : undefined;
+  const moneyDetail = detail?.kind === 'money' ? moneyTransactions.find((transaction) => transaction.id === detail.id) : undefined;
+  const moneyJournals = moneyDetail ? journalEntries.filter((entry) => entry.sourceType === 'money-transaction' && entry.sourceId === moneyDetail.id) : [];
+  const journalSource = (entry: JournalEntry) => {
+    const label = entry.sourceReference || entry.sourceId;
+    if (entry.sourceType === 'invoice') {
+      const invoice = invoices.find((item) => item.id === entry.sourceId);
+      return invoice ? <RecordAction href={invoiceViewHref(invoice.id, invoice.kind)}>{invoice.number}</RecordAction> : label;
+    }
+    if (entry.sourceType === 'return') return <RecordAction href={buildViewHref('returns', { recordId: entry.sourceId })}>{label}</RecordAction>;
+    if (entry.sourceType === 'payment') return <RecordAction href={buildViewHref('payments', { recordId: entry.sourceId })}>{label}</RecordAction>;
+    if (entry.sourceType === 'money-transaction' && moneyTransactions.some((item) => item.id === entry.sourceId)) {
+      return <RecordAction onOpen={() => setDetail({ kind: 'money', id: entry.sourceId })}>{entry.sourceReference || 'درآمد / هزینه'}</RecordAction>;
+    }
+    return label;
+  };
 
   const debitTotal = journalEntries.reduce((sum, entry) => sum + journalTotals(entry).debit, 0);
   const creditTotal = journalEntries.reduce((sum, entry) => sum + journalTotals(entry).credit, 0);
@@ -130,15 +153,15 @@ export function AccountingCoreView() {
       <div className="table-wrap"><DataTable className="data-table min-w-[860px]">
         <thead><tr><th>کد</th><th>نام حساب</th><th>گروه</th><th>ماهیت</th><th>مانده</th><th>نوع</th><th>عملیات</th></tr></thead>
         <tbody>
-          {trialBalance.map(({ account, balance }) => <tr key={account.id}>
+          {trialBalance.map(({ account, balance }) => <RecordRow key={account.id} onOpen={() => setDetail({ kind: 'account', id: account.id })}>
             <td className="font-bold">{account.code}</td>
-            <td className="font-bold">{account.name}</td>
+            <td><RecordAction onOpen={() => setDetail({ kind: 'account', id: account.id })}>{account.name}</RecordAction></td>
             <td>{accountTypeLabel(account.type)}</td>
             <td>{account.normalBalance === 'debit' ? 'بدهکار' : 'بستانکار'}</td>
             <td className={balance < 0 ? 'font-black text-rose-700' : 'font-black'}>{money(Math.abs(balance))} {settings.currency}{balance < 0 ? ' خلاف ماهیت' : ''}</td>
             <td>{account.systemKey ? <Badge className="bg-sky-50 text-sky-700">سیستمی</Badge> : <Badge>تعریف کاربر</Badge>}</td>
             <td>{!account.systemKey ? <Button variant="ghost" size="sm" className="text-rose-600" onClick={async () => { if (!(await confirmDialog('حساب حذف شود؟', { title: 'حذف حساب', confirmLabel: 'حذف', danger: true }))) return; const result = deleteAccount(account.id); if (!result.ok) notify(result.message || 'حذف حساب انجام نشد.', 'error'); }}>حذف</Button> : '—'}</td>
-          </tr>)}
+          </RecordRow>)}
         </tbody>
       </DataTable></div>
     </Card>}
@@ -152,14 +175,14 @@ export function AccountingCoreView() {
             const totals = journalTotals(entry);
             return entry.lines.map((line, index) => {
               const account = accounts.find((item) => item.id === line.accountId);
-              return <tr key={entry.id + '-' + line.id}>
+              return <RecordRow key={entry.id + '-' + line.id} onOpen={() => setDetail({ kind: 'journal', id: entry.id })}>
                 <td>{index === 0 ? (entry.date === 'ابتدای دوره' ? entry.date : formatPersianDate(entry.date)) : ''}</td>
-                <td>{index === 0 ? <div><div className="font-bold">{entry.description}</div><div className="mt-1 text-[10px] text-slate-500">{entry.sourceType} · {entry.sourceReference || entry.sourceId} · {entry.action}</div></div> : ''}</td>
-                <td className="font-bold">{account ? account.code + ' — ' + account.name : line.accountId}</td>
+                <td>{index === 0 ? <div><RecordAction onOpen={() => setDetail({ kind: 'journal', id: entry.id })}>{entry.description}</RecordAction><div className="mt-1 text-xs text-slate-500">{journalSource(entry)}</div></div> : ''}</td>
+                <td><RecordAction onOpen={account ? () => setDetail({ kind: 'account', id: account.id }) : undefined}>{account ? account.code + ' — ' + account.name : line.accountId}</RecordAction></td>
                 <td className="font-bold text-rose-700">{line.debit ? money(line.debit) : '—'}</td>
                 <td className="font-bold text-emerald-700">{line.credit ? money(line.credit) : '—'}</td>
                 <td>{index === 0 ? <Badge className={Math.abs(totals.debit - totals.credit) < 0.01 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}>{Math.abs(totals.debit - totals.credit) < 0.01 ? 'تراز' : 'نامتوازن'}</Badge> : ''}</td>
-              </tr>;
+              </RecordRow>;
             });
           })}
           {!journalEntries.length && <tr><td colSpan={6} className="!py-14 text-center text-slate-400">ثبت روزنامه‌ای وجود ندارد.</td></tr>}
@@ -176,15 +199,15 @@ export function AccountingCoreView() {
             {moneyTransactions.map((transaction) => {
               const settlement = accounts.find((account) => account.id === transaction.settlementAccountId);
               const category = accounts.find((account) => account.id === transaction.categoryAccountId);
-              return <tr key={transaction.id}>
+              return <RecordRow key={transaction.id} onOpen={() => setDetail({ kind: 'money', id: transaction.id })}>
                 <td>{formatPersianDate(transaction.date)}</td>
                 <td>{transaction.kind === 'income' ? <Badge className="bg-emerald-50 text-emerald-700">درآمد</Badge> : <Badge className="bg-rose-50 text-rose-700">هزینه</Badge>}</td>
-                <td><div className="font-bold">{transaction.description}</div>{transaction.reference && <div className="mt-1 text-[10px] text-slate-500">{transaction.reference}</div>}</td>
+                <td><RecordAction onOpen={() => setDetail({ kind: 'money', id: transaction.id })}>{transaction.description}</RecordAction>{transaction.reference && <div className="mt-1 text-[10px] text-slate-500">{transaction.reference}</div>}</td>
                 <td>{settlement?.name || '—'}</td><td>{category?.name || '—'}</td>
                 <td className="font-black">{money(transaction.amount)} {settings.currency}</td>
                 <td>{transaction.status === 'final' ? <Badge className="bg-emerald-50 text-emerald-700">قطعی</Badge> : <Badge className="bg-rose-50 text-rose-700">باطل</Badge>}</td>
                 <td>{transaction.status === 'final' ? <Button variant="danger" size="sm" onClick={() => voidMoney(transaction)}><Ban className="h-4 w-4" /> ابطال</Button> : '—'}</td>
-              </tr>;
+              </RecordRow>;
             })}
             {!moneyTransactions.length && <tr><td colSpan={8} className="!py-14 text-center text-slate-400">تراکنش مستقلی ثبت نشده است.</td></tr>}
           </tbody>
@@ -192,6 +215,41 @@ export function AccountingCoreView() {
       </Card>
     </div>}
 
+    <RecordDetailsDialog
+      open={!!(accountDetail || journalDetail || moneyDetail)}
+      onOpenChange={(open) => { if (!open) setDetail(null); }}
+      title={accountDetail?.account.name || journalDetail?.description || moneyDetail?.description || 'جزئیات سند'}
+      fields={accountDetail ? [
+        { label: 'کد حساب', value: accountDetail.account.code },
+        { label: 'گروه', value: accountTypeLabel(accountDetail.account.type) },
+        { label: 'ماهیت', value: accountDetail.account.normalBalance === 'debit' ? 'بدهکار' : 'بستانکار' },
+        { label: 'مانده', value: money(accountDetail.balance) + ' ' + settings.currency },
+        { label: 'وضعیت', value: accountDetail.account.active ? 'فعال' : 'غیرفعال' },
+      ] : journalDetail ? [
+        { label: 'تاریخ', value: formatPersianDate(journalDetail.date) },
+        { label: 'سند مبنا', value: journalSource(journalDetail) },
+        { label: 'جمع بدهکار', value: money(journalTotals(journalDetail).debit) },
+        { label: 'جمع بستانکار', value: money(journalTotals(journalDetail).credit) },
+      ] : moneyDetail ? [
+        { label: 'تاریخ', value: formatPersianDate(moneyDetail.date) },
+        { label: 'مبلغ', value: money(moneyDetail.amount) + ' ' + settings.currency },
+        { label: 'مرجع', value: moneyDetail.reference },
+        { label: 'وضعیت', value: moneyDetail.status === 'final' ? 'قطعی' : 'باطل' },
+        { label: 'ثبت‌های روزنامه', value: moneyJournals.length ? <div className="grid gap-1">{moneyJournals.map((entry) => <RecordAction key={entry.id} onOpen={() => setDetail({ kind: 'journal', id: entry.id })}>{entry.description}</RecordAction>)}</div> : undefined },
+        { label: 'پروژه', value: moneyDetail.projectId ? <RecordAction href={buildViewHref('projects', { projectId: moneyDetail.projectId })}>نمایش پروژه</RecordAction> : undefined },
+      ] : []}
+    >
+      {journalDetail && <div className="table-wrap"><DataTable className="data-table">
+        <thead><tr><th>حساب</th><th>بدهکار</th><th>بستانکار</th></tr></thead>
+        <tbody>{journalDetail.lines.map((line) => {
+          const account = accounts.find((item) => item.id === line.accountId);
+          return <tr key={line.id}>
+            <td><RecordAction onOpen={account ? () => setDetail({ kind: 'account', id: account.id }) : undefined}>{account ? account.code + ' — ' + account.name : line.accountId}</RecordAction></td>
+            <td>{money(line.debit)}</td><td>{money(line.credit)}</td>
+          </tr>;
+        })}</tbody>
+      </DataTable></div>}
+    </RecordDetailsDialog>
     <Dialog open={accountOpen} onOpenChange={setAccountOpen}>
       <DialogContent>
         <AccountingRecoveryNotice /><DialogHeader><DialogTitle className="text-lg font-black">حساب جدید</DialogTitle><DialogDescription className="text-sm text-slate-500">حساب‌های سیستمی ثابت هستند؛ حساب‌های تکمیلی برای درآمد و هزینه یا توسعه کدینگ قابل تعریف‌اند.</DialogDescription></DialogHeader>

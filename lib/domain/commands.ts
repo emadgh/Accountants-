@@ -6,8 +6,8 @@ export const DOMAIN_ACTIONS = [
   'saveInvoiceDraft', 'setInvoiceTemplate', 'setInvoicePaperSize', 'finalizeInvoice',
   'finalizeInvoiceWithPayment', 'reviseInvoice', 'voidInvoice', 'deleteInvoice',
   'saveReturnDraft', 'finalizeReturn', 'voidReturn', 'deleteReturn', 'addPayment',
-  'deletePayment', 'upsertCheck', 'deleteCheck', 'repairPaymentInvoiceLinks',
-  'addAdjustment', 'addStockAdjustment', 'upsertProduct', 'deleteProduct',
+  'deletePayment', 'upsertCheck', 'deleteCheck', 'linkPaymentToInvoice', 'allocatePayment', 'repairPaymentInvoiceLinks',
+  'addAdjustment', 'closeInvoiceBalances', 'reverseBalanceClosure', 'addStockAdjustment', 'upsertProduct', 'deleteProduct',
   'upsertAccount', 'deleteAccount', 'addMoneyTransaction', 'voidMoneyTransaction',
   'convertQuoteToInvoice', 'upsertQuote', 'setQuoteStatus', 'expireQuotes',
 ] as const;

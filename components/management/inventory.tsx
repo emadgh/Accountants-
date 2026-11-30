@@ -1,4 +1,9 @@
 'use client';
+import { useUrlValue } from '@/hooks/use-url-value';
+import { StockMovementDetails } from './movement-details';
+import { buildViewHref, stockSourceHref } from '@/components/app-routes';
+import { RecordAction, RecordRow } from '@/components/ui/record-row';
+import { useRecordId } from '@/hooks/use-record-id';
 import { AccountingRecoveryNotice } from '@/components/accounting-recovery-notice';
 import { useAsyncSubmission } from '@/hooks/use-persisted-action';
 import { useShallow } from 'zustand/react/shallow';
@@ -19,7 +24,7 @@ import { confirmDialog, notify } from '@/lib/feedback';
 import { formatPersianDate, todayIso } from '@/lib/standards';
 import { flushAccountingPersistence } from '@/lib/storage';
 import { useAccountingStore } from '@/lib/store';
-import type { InvoiceKind } from '@/lib/types';
+import type { InvoiceKind, StockMovement } from '@/lib/types';
 import { inventoryAvailability } from '@/lib/domain/quote-reservations';
 import { useReservationClock } from '@/hooks/use-reservation-clock';
 import { money } from '@/lib/utils';
@@ -38,9 +43,10 @@ export function InventoryView({ onOpenInvoice }: { onOpenInvoice?: (invoiceId: s
   const now = useReservationClock();
   const tableDensity = useTableDensity();
   const { products, quotes, invoices, stockMovements, addStockAdjustment, settings } = useAccountingStore(useShallow((state) => ({ products: state.products, quotes: state.quotes, invoices: state.invoices, stockMovements: state.stockMovements, addStockAdjustment: state.addStockAdjustment, settings: state.settings })));
-  const [q, setQ] = useState('');
-  const [cardexProductId, setCardexProductId] = useState<string | null>(null);
+  const [q, setQ] = useUrlValue<string>('q', '');
+  const [cardexProductId, setCardexProductId] = useRecordId();
   const [adjustOpen, setAdjustOpen] = useState(false);
+  const [movementDetail, setMovementDetail] = useState<StockMovement | null>(null);
   const [adjustProductId, setAdjustProductId] = useState('');
   const [adjustMode, setAdjustMode] = useState<'count' | 'delta'>('count');
   const [adjustQuantity, setAdjustQuantity] = useState(0);
@@ -112,41 +118,46 @@ export function InventoryView({ onOpenInvoice }: { onOpenInvoice?: (invoiceId: s
           {list.map((product) => {
             const stock = inventoryAvailability({ products, quotes, invoices }, product.id, now);
             const average = Number(product.averageCost ?? product.buyPrice ?? 0);
-            return <tr key={product.id}>
-              <td>{product.code}</td><td className="font-bold">{product.name}</td><td>{product.unit}</td>
+            return <RecordRow key={product.id} onOpen={() => setCardexProductId(product.id)}>
+              <td><RecordAction href={buildViewHref('products', { recordId: product.id })}>{product.code}</RecordAction></td><td><RecordAction onOpen={() => setCardexProductId(product.id)}>{product.name}</RecordAction></td><td>{product.unit}</td>
               <td className="font-black">{money(stock.physical)}</td><td className="text-sky-700">{money(stock.reserved)}</td><td className="font-bold">{money(stock.available)}</td><td>{money(product.minStock)}</td>
               <td>{money(average)} {settings.currency}</td><td className="font-bold">{money(product.stock * average)}</td>
               <td>{product.stock <= product.minStock ? <Badge className="bg-rose-50 text-rose-700">نیاز به تامین</Badge> : <Badge className="bg-emerald-50 text-emerald-700">مناسب</Badge>}</td>
               <td><div className="flex gap-1"><Button variant="ghost" size="sm" onClick={() => setCardexProductId(product.id)}><Archive className="h-4 w-4" /> کاردکس</Button><Button variant="ghost" size="sm" onClick={() => startAdjustment(product.id)}><Edit3 className="h-4 w-4" /> اصلاح</Button></div></td>
-            </tr>;
+            </RecordRow>;
           })}
           {!list.length && <EmptyRow cols={11} text="کالایی برای نمایش نیست." />}
         </tbody>
       </DataTable></div>
     </Card>
 
-    <Dialog open={!!cardexProductId} onOpenChange={(open) => !open && setCardexProductId(null)}>
+    <Dialog open={!!cardexProduct} onOpenChange={(open) => !open && setCardexProductId(null)}>
       <DialogContent className="w-full max-w-5xl" data-table-density={tableDensity}>
         <AccountingRecoveryNotice /><DialogHeader><DialogTitle className="text-lg font-black">کاردکس {cardexProduct?.name || ''}</DialogTitle><DialogDescription className="text-sm text-slate-500">هر حرکت موجودی با منبع، مقدار ورود/خروج، مانده و میانگین موزون بعد از حرکت ثبت می‌شود.</DialogDescription></DialogHeader>
         <div className="max-h-[65vh] overflow-auto"><DataTable className="data-table min-w-[900px]">
           <thead><tr><th>تاریخ</th><th>نوع حرکت</th><th>مرجع</th><th>ورود</th><th>خروج</th><th>مانده</th><th>میانگین بعد حرکت</th><th>سند</th></tr></thead>
           <tbody>
-            {cardex.map((movement) => <tr key={movement.id}>
+            {cardex.map((movement) => {
+              const href = stockSourceHref(movement);
+              const open = () => setMovementDetail(movement);
+              return <RecordRow key={movement.id} href={href} onOpen={open}>
               <td>{movement.date === 'ابتدای دوره' ? movement.date : formatPersianDate(movement.date)}</td>
               <td><div className="font-bold">{stockMovementLabel(movement)}</div>{movement.note && <div className="mt-1 max-w-xs text-[10px] leading-5 text-slate-500">{movement.note}</div>}</td>
-              <td>{movement.sourceReference || '—'}</td>
+              <td><RecordAction href={href} onOpen={open}>{movement.sourceReference || (href ? 'نمایش سند' : 'جزئیات')}</RecordAction></td>
               <td className="font-bold text-emerald-700">{movement.quantity > 0 ? money(movement.quantity) : '—'}</td>
               <td className="font-bold text-rose-700">{movement.quantity < 0 ? money(Math.abs(movement.quantity)) : '—'}</td>
               <td className="font-black">{money(movement.balanceAfter)} {cardexProduct?.unit}</td>
               <td>{money(movement.averageCostAfter)} {settings.currency}</td>
               <td>{movement.sourceType === 'invoice' && (movement.sourceKind === 'sale' || movement.sourceKind === 'purchase') && onOpenInvoice ? <Button variant="ghost" size="sm" onClick={() => { setCardexProductId(null); onOpenInvoice(movement.sourceId, movement.sourceKind as InvoiceKind); }}><FileText className="h-3.5 w-3.5" /> فاکتور {movement.sourceReference}</Button> : <Badge>{movement.sourceType === 'return' ? 'مرجوعی' : movement.sourceType === 'adjustment' ? 'اصلاحیه' : 'سیستم'}</Badge>}</td>
-            </tr>)}
+            </RecordRow>;
+            })}
             {!cardex.length && <EmptyRow cols={8} text="حرکتی برای این کالا ثبت نشده است." />}
           </tbody>
         </DataTable></div>
       </DialogContent>
     </Dialog>
 
+    <StockMovementDetails movement={movementDetail} currency={settings.currency} onClose={() => setMovementDetail(null)} />
     <Dialog open={adjustOpen} onOpenChange={setAdjustOpen}>
       <DialogContent>
         <AccountingRecoveryNotice /><DialogHeader><DialogTitle className="text-lg font-black">شمارش / اصلاح موجودی</DialogTitle><DialogDescription className="text-sm text-slate-500">این عملیات موجودی قبلی را بازنویسی نمی‌کند؛ اختلاف به‌صورت یک StockMovement مستقل در کاردکس ثبت می‌شود.</DialogDescription></DialogHeader>

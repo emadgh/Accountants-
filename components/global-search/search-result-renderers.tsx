@@ -8,7 +8,8 @@ import type { ViewKey } from '@/components/sidebar-config';
 export type GlobalSearchResult =
   | { type: 'page'; id: string; label: string; groupLabel: string; view: ViewKey; icon: React.ElementType<{ className?: string }> }
   | { type: 'customer'; id: string; customer: Customer }
-  | { type: 'invoice'; id: string; invoice: Invoice; currency: string };
+  | { type: 'invoice'; id: string; invoice: Invoice; currency: string }
+  | { type: 'record'; id: string; title: string; description: string; href: string };
 
 type ResultOf<T extends GlobalSearchResult['type']> = Extract<GlobalSearchResult, { type: T }>;
 type RendererMap = {
@@ -74,10 +75,21 @@ function InvoiceResult({ result }: { result: ResultOf<'invoice'> }) {
   );
 }
 
+function RecordResult({ result }: { result: ResultOf<'record'> }) {
+  return <>
+    <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-slate-100 text-slate-600"><FileText className="size-4" aria-hidden="true" /></span>
+    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <span className="truncate font-bold">{result.title}</span>
+      <span className="truncate text-xs text-slate-500">{result.description}</span>
+    </span>
+  </>;
+}
+
 const resultRenderers: RendererMap = {
   page: PageResult,
   customer: CustomerResult,
   invoice: InvoiceResult,
+  record: RecordResult,
 };
 
 export function SearchResultContent({ result }: { result: GlobalSearchResult }) {
@@ -94,6 +106,8 @@ export function SearchResultContent({ result }: { result: GlobalSearchResult }) 
       const Renderer = resultRenderers.invoice;
       return <Renderer result={result} />;
     }
+    case 'record':
+      return <RecordResult result={result} />;
     default: {
       const exhaustiveResult: never = result;
       return exhaustiveResult;

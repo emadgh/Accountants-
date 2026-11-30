@@ -1,8 +1,13 @@
 import type { AccountingData } from './types';
-import { invoiceTotal, paymentIsEffective, settledForInvoice } from './utils';
+import { expectedPaymentDirection, invoiceTotal, paymentIsEffective, resolvedPaymentDirection } from './utils';
+import { paymentAllocations, paymentsByInvoice, paymentShare, validPaymentAllocations } from './payment-allocations';
 import { validateReservationChange } from './domain/quote-reservations';
 import { validationScope } from './domain/validation-scope';
 import { productKindForInvoice } from './domain/product-kind';
+import { withInvoiceStatuses } from './domain/invoice-engine';
+import { closedInvoiceAmount, isBalanceClosureKind } from './balance-closures';
+import { PAYMENT_EPSILON } from './payment-allocations';
+import { systemAccountId } from './accounting';
 
 export interface AccountingValidationResult {
   ok: boolean;
@@ -178,6 +183,17 @@ export function validateAccountingData(data: AccountingData, previousData?: Acco
     const invoice = payment.invoiceId ? invoiceById.get(payment.invoiceId) : undefined;
     if (payment.invoiceId && !invoice) return { ok: false, message: `فاکتور دریافت ${payment.documentNumber} پیدا نشد.` };
     if (invoice && invoice.customerId !== payment.customerId) return { ok: false, message: `طرف حساب دریافت ${payment.documentNumber} با فاکتور همخوانی ندارد.` };
+    if (payment.allocations !== undefined) {
+      if (payment.invoiceId || !validPaymentAllocations(payment.allocations, payment.amount)) {
+        return { ok: false, message: `مبالغ تخصیص سند ${payment.documentNumber} معتبر نیست.` };
+      }
+      for (const { invoiceId } of paymentAllocations(payment)) {
+        const target = invoiceById.get(invoiceId);
+        if (!target || target.status === 'draft' || target.status === 'void' || target.customerId !== payment.customerId || expectedPaymentDirection(target) !== payment.direction) {
+          return { ok: false, message: `فاکتور تخصیص‌یافته به سند ${payment.documentNumber} معتبر نیست.` };
+        }
+      }
+    }
     if (payment.method === 'check') {
       const check = payment.checkId ? checkById.get(payment.checkId) : undefined;
       if (!check || linkedChecks.has(check.id) || Math.abs(check.amount - payment.amount) > EPSILON) {
@@ -192,30 +208,52 @@ export function validateAccountingData(data: AccountingData, previousData?: Acco
     }
   }
 
-  for (const invoice of scope.invoices.filter((item) => item.kind === 'sale' && item.status !== 'draft' && item.status !== 'void')) {
+  for (const item of scope.adjustments) {
+    if (!item.closure) continue;
+    const { invoiceId, kind, reversalOf } = item.closure;
+    const invoice = invoiceById.get(invoiceId);
+    const original = reversalOf ? data.adjustments.find((candidate) => candidate.id === reversalOf) : undefined;
+    if (!isBalanceClosureKind(kind) || !invoice || invoice.kind !== 'sale' || invoice.customerId !== item.customerId
+      || invoice.status === 'draft' || (invoice.status === 'void' && closedInvoiceAmount(invoice.id, data.adjustments) > PAYMENT_EPSILON)
+      || !Number.isFinite(item.amount) || Math.abs(item.amount) <= PAYMENT_EPSILON || !item.note?.trim()
+      || (reversalOf ? !original?.closure || !!original.closure.reversalOf || original.customerId !== item.customerId || original.closure.invoiceId !== invoiceId
+        || original.closure.kind !== kind || item.date < original.date || item.amount !== -original.amount
+        || data.adjustments.filter((candidate) => candidate.closure?.reversalOf === reversalOf).length !== 1 : item.amount >= 0)) {
+      return { ok: false, message: 'اطلاعات سند بستن مانده یا برگشت آن معتبر نیست.' };
+    }
+    const offset = systemAccountId(data.accounts, kind);
+    const receivable = systemAccountId(data.accounts, 'accounts-receivable');
+    const journals = data.journalEntries.filter((entry) => entry.sourceType === 'system' && entry.sourceId === item.id);
+    const amount = Math.abs(item.amount);
+    const debitAccount = reversalOf ? receivable : offset;
+    const creditAccount = reversalOf ? offset : receivable;
+    if (!offset || journals.length !== 1 || journals[0].lines.length !== 2
+      || !journals[0].lines.some((line) => line.accountId === debitAccount && line.debit === amount && line.credit === 0)
+      || !journals[0].lines.some((line) => line.accountId === creditAccount && line.debit === 0 && line.credit === amount)) {
+      return { ok: false, message: 'سند حسابداری بستن مانده معتبر نیست.' };
+    }
+  }
+
+  for (const invoice of scope.invoices.filter((item) => item.status !== 'draft' && item.status !== 'void')) {
+    const invoicePayments = (paymentsByInvoice(data.payments).get(invoice.id) || [])
+      .filter((payment) => resolvedPaymentDirection(payment, invoice) === expectedPaymentDirection(invoice));
+    if (invoice.kind === 'purchase' && !invoicePayments.some((payment) => payment.allocations !== undefined)) continue;
     const returned = data.returns.filter((item) => item.originalInvoiceId === invoice.id && item.status === 'final')
       .reduce((sum, item) => sum + Number(item.totalAmount || 0), 0);
-    const invoicePayments = data.payments.filter((payment) => payment.invoiceId === invoice.id && payment.direction === 'receipt');
     const effective = invoicePayments.filter((payment) => paymentIsEffective(payment, data.checks))
-      .reduce((sum, payment) => sum + payment.amount, 0);
+      .reduce((sum, payment) => sum + paymentShare(payment, invoice.id), 0);
     const reserved = invoicePayments.filter((payment) => payment.method === 'check' && !paymentIsEffective(payment, data.checks))
       .filter((payment) => checkById.get(payment.checkId || '')?.status === 'pending')
-      .reduce((sum, payment) => sum + payment.amount, 0);
+      .reduce((sum, payment) => sum + paymentShare(payment, invoice.id), 0);
     const available = Math.max(0, invoiceTotal(invoice) - returned);
-    if (effective + reserved > available + EPSILON) {
-      return { ok: false, message: `دریافت مؤثر و چک‌های در انتظار فاکتور ${invoice.number} از مانده قابل دریافت بیشتر است.` };
+    if (effective + reserved + closedInvoiceAmount(invoice.id, data.adjustments) > available + EPSILON) {
+      return { ok: false, message: `مجموع تسویهٔ فاکتور ${invoice.number} از مبلغ قابل دریافت بیشتر است.` };
     }
   }
 
   for (const invoice of scope.invoices.filter((item) => item.status !== 'draft' && item.status !== 'void')) {
     if (!hasActiveJournal(data, 'invoice', invoice.id)) return { ok: false, message: `سند حسابداری فاکتور قطعی ${invoice.number} ثبت نشده است.` };
-    const expectedStatus = (() => {
-      const returned = data.returns.filter((item) => item.originalInvoiceId === invoice.id && item.status === 'final')
-        .reduce((sum, item) => sum + Number(item.totalAmount || 0), 0);
-      const settled = settledForInvoice(invoice, data.payments, data.checks);
-      const remaining = Math.max(0, invoiceTotal(invoice) - returned);
-      return remaining <= EPSILON || settled >= remaining - EPSILON ? 'settled' : settled > EPSILON ? 'partial' : 'final';
-    })();
+    const [{ status: expectedStatus }] = withInvoiceStatuses([invoice], data.payments, data.checks, data.returns, data.adjustments);
     if (invoice.status !== expectedStatus) return { ok: false, message: `وضعیت پرداخت فاکتور ${invoice.number} با دریافت‌ها و مرجوعی‌ها سازگار نیست.` };
     const invoiceProductIds = new Set(invoice.items.filter((item) => item.productId && productKindForInvoice(data.products.find((product) => product.id === item.productId), invoice) === 'product').map((item) => item.productId!));
     for (const productId of invoiceProductIds) {
@@ -303,7 +341,7 @@ export function validateAccountingData(data: AccountingData, previousData?: Acco
   return { ok: true };
 }
 
-export function validateAccountingTransition(previous: AccountingData, next: AccountingData): AccountingValidationResult {
+export function validateAccountingTransition(previous: AccountingData, next: AccountingData, paymentLinks?: ReadonlyMap<string, string>, allocationChanges?: ReadonlySet<string>): AccountingValidationResult {
   const previousInvoices = new Map(previous.invoices.map((item) => [item.id, item]));
   const nextInvoices = new Map(next.invoices.map((item) => [item.id, item]));
   const changedInvoiceIds = new Set<string>();
@@ -372,6 +410,10 @@ export function validateAccountingTransition(previous: AccountingData, next: Acc
     const after = nextPayments.get(before.id);
     if (!after) { changedPaymentIds.add(before.id); continue; }
     if (JSON.stringify(before) !== JSON.stringify(after)) {
+      if (!before.invoiceId && after.invoiceId && paymentLinks?.get(before.id) === after.invoiceId &&
+        JSON.stringify({ ...before, invoiceId: undefined }) === JSON.stringify({ ...after, invoiceId: undefined })) continue;
+      if (!after.invoiceId && after.allocations !== undefined && allocationChanges?.has(before.id) &&
+        JSON.stringify({ ...before, invoiceId: undefined, allocations: undefined }) === JSON.stringify({ ...after, invoiceId: undefined, allocations: undefined })) continue;
       return { ok: false, message: `مشخصات دریافت/پرداخت ${before.documentNumber} تغییرناپذیر است؛ سند قبلی را ابطال کنید.` };
     }
   }

@@ -1,4 +1,8 @@
 'use client';
+import { useUrlValue } from '@/hooks/use-url-value';
+import { CustomerOptions } from '@/components/ui/customer-options';
+import { RecordAction, RecordRow } from '@/components/ui/record-row';
+import { useRecordId } from '@/hooks/use-record-id';
 import { AccountingRecoveryNotice } from '@/components/accounting-recovery-notice';
 import { useAsyncSubmission } from '@/hooks/use-persisted-action';
 import { useShallow } from 'zustand/react/shallow';
@@ -35,21 +39,23 @@ export function ProductsView() {
   const submission = useAsyncSubmission();
   const now = useReservationClock();
   const { products, quotes, invoices, customers, upsertProduct, deleteProduct, settings } = useAccountingStore(useShallow((state) => ({ products: state.products, quotes: state.quotes, invoices: state.invoices, customers: state.customers, upsertProduct: state.upsertProduct, deleteProduct: state.deleteProduct, settings: state.settings })));
-  const [q, setQ] = useState('');
+  const [q, setQ] = useUrlValue<string>('q', '');
   const [edit, setEdit] = useState<Product | null>(null);
-  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [productId, selectProduct] = useRecordId();
+  const selectedProduct = products.find((product) => product.id === productId);
+  const setSelectedProduct = (product: Product | null) => selectProduct(product?.id ?? null);
   const [open, setOpen] = useState(false);
   const [formError, setFormError] = useState('');
-  const [archiveFilter, setArchiveFilter] = useState<'active' | 'archived' | 'all'>('active');
+  const [archiveFilter, setArchiveFilter] = useUrlValue<'active' | 'archived' | 'all'>('status', 'active', (value) => value === 'archived' || value === 'all' ? value : 'active');
   const [priceCustomerId, setPriceCustomerId] = useState('');
-  const [priceCustomerAmount, setPriceCustomerAmount] = useState('');
+  const [priceCustomerAmount, setPriceCustomerAmount] = useState<number | null>(null);
   const [priceGroupName, setPriceGroupName] = useState('');
-  const [priceGroupAmount, setPriceGroupAmount] = useState('');
+  const [priceGroupAmount, setPriceGroupAmount] = useState<number | null>(null);
   const productDraft = useUnsavedDraft<Product>('کالا / خدمت');
   const list = products.filter((product) => archiveFilter === 'all' || Boolean(product.archived) === (archiveFilter === 'archived')).filter((product) => (product.name + ' ' + product.code + ' ' + product.sku + ' ' + product.barcode + ' ' + product.category).toLowerCase().includes(q.toLowerCase()));
   const startEdit = (product?: Product) => {
     const draft = product ? { ...product } : { id: uid('prd'), code: String(1000 + products.length + 1), name: '', kind: 'product' as const, unit: 'عدد', salePrice: 0, buyPrice: 0, averageCost: 0, stock: 0, minStock: 0, sku: '', barcode: '', category: '', archived: false, customerPrices: {}, customerGroupPrices: {} };
-    setPriceCustomerId(''); setPriceCustomerAmount(''); setPriceGroupName(''); setPriceGroupAmount('');
+    setPriceCustomerId(''); setPriceCustomerAmount(null); setPriceGroupName(''); setPriceGroupAmount(null);
     productDraft.markClean(draft);
     setFormError('');
     setEdit(draft);
@@ -65,15 +71,15 @@ export function ProductsView() {
       <div className="table-wrap"><DataTable className="data-table">
         <thead><tr><th>کد / SKU</th><th>بارکد</th><th>نام</th><th>دسته</th><th>نوع</th><th>قیمت فروش</th><th>موجودی واقعی</th><th>رزروشده</th><th>قابل فروش</th><th>وضعیت</th><th>عملیات</th></tr></thead>
         <tbody>
-          {list.map((product) => <tr key={product.id}>
-            <td className="font-bold">{product.code}{product.sku && <div className="text-[10px] text-slate-400">SKU: {product.sku}</div>}</td><td dir="ltr">{product.barcode || '—'}</td><td className="font-bold">{product.name}</td><td>{product.category || '—'}</td>
+          {list.map((product) => <RecordRow key={product.id} onOpen={() => setSelectedProduct(product)}>
+            <td className="font-bold">{product.code}{product.sku && <div className="text-[10px] text-slate-400">SKU: {product.sku}</div>}</td><td dir="ltr">{product.barcode || '—'}</td><td><RecordAction onOpen={() => setSelectedProduct(product)}>{product.name}</RecordAction></td><td>{product.category || '—'}</td>
             <td><Badge className={product.kind === 'service' ? 'bg-violet-50 text-violet-700' : 'bg-sky-50 text-sky-700'}>{product.kind === 'service' ? 'خدمت' : 'کالا'}</Badge></td>
             <td className="font-bold">{money(product.salePrice)} <span className="text-[10px] text-slate-400">{settings.currency}</span></td>
             <td className={product.kind === 'product' && product.stock <= product.minStock ? 'font-black text-rose-600' : ''}>{product.kind === 'product' ? money(product.stock) + ' ' + product.unit : '—'}</td>
             <td>{product.kind === 'product' ? money(inventoryAvailability({ products, quotes, invoices }, product.id, now).reserved) : '—'}</td><td>{product.kind === 'product' ? money(inventoryAvailability({ products, quotes, invoices }, product.id, now).available) : '—'}</td>
             <td><Badge className={product.archived ? 'bg-slate-100 text-slate-500' : 'bg-emerald-50 text-emerald-700'}>{product.archived ? 'آرشیو' : 'فعال'}</Badge></td>
             <td><div className="flex gap-1"><Button variant="ghost" size="icon" onClick={() => setSelectedProduct(product)} title="نمایش جزئیات" aria-label={'نمایش جزئیات ' + product.name}><Eye className="h-4 w-4" /></Button><Button variant="ghost" size="icon" onClick={() => startEdit(product)} title="ویرایش"><Edit3 className="h-4 w-4" /></Button><Button variant="ghost" size="icon" className={product.archived ? 'text-emerald-600' : 'text-amber-600'} onClick={() => { const result = upsertProduct({ ...product, archived: !product.archived }); if (!result.ok) notify(result.message || 'تغییر وضعیت کالا انجام نشد.', 'error'); }} title={product.archived ? 'فعال‌سازی' : 'آرشیو کردن'}><Archive className="h-4 w-4" /></Button><Button variant="ghost" size="icon" className="text-rose-600" onClick={async () => { if (await confirmDialog('این مورد حذف شود؟', { title: 'حذف کالا / خدمت', confirmLabel: 'حذف', danger: true })) { const result = await persistOperation(() => deleteProduct(product.id)); if (!result.ok) notify(result.message || 'حذف کالا / خدمت انجام نشد.', 'error'); } }} title="حذف"><Trash2 className="h-4 w-4" /></Button></div></td>
-          </tr>)}
+          </RecordRow>)}
           {!list.length && <EmptyRow cols={11} text="کالا یا خدمتی پیدا نشد." />}
         </tbody>
       </DataTable></div>
@@ -100,7 +106,7 @@ export function ProductsView() {
             </Field>
             <Field label="حداقل موجودی"><FormattedInput min={0} value={edit.minStock} onValueChange={(minStock) => setEdit({ ...edit, minStock })} /></Field>
           </>}
-          <div className="space-y-2 rounded-xl bg-slate-50 p-3 sm:col-span-2"><div className="text-xs font-black">قیمت‌های ویژه فروش</div><div className="grid gap-2 sm:grid-cols-[1fr_140px_auto]"><select className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm" value={priceCustomerId} onChange={(event) => setPriceCustomerId(event.target.value)}><option value="">مشتری</option>{customers.filter((customer) => customer.kind !== 'supplier').map((customer) => <option key={customer.id} value={customer.id}>{customer.name}</option>)}</select><Input type="number" min="0" placeholder="قیمت مشتری" value={priceCustomerAmount} onChange={(event) => setPriceCustomerAmount(event.target.value)} /><Button type="button" variant="outline" onClick={() => { if (!priceCustomerId || Number(priceCustomerAmount) < 0) return; setEdit({ ...edit, customerPrices: { ...(edit.customerPrices || {}), [priceCustomerId]: Number(priceCustomerAmount) } }); }}>افزودن</Button></div><div className="grid gap-2 sm:grid-cols-[1fr_140px_auto]"><Input placeholder="گروه مشتری (مثلاً همکار)" value={priceGroupName} onChange={(event) => setPriceGroupName(event.target.value)} /><Input type="number" min="0" placeholder="قیمت گروه" value={priceGroupAmount} onChange={(event) => setPriceGroupAmount(event.target.value)} /><Button type="button" variant="outline" onClick={() => { const key = priceGroupName.trim(); if (!key || Number(priceGroupAmount) < 0) return; setEdit({ ...edit, customerGroupPrices: { ...(edit.customerGroupPrices || {}), [key]: Number(priceGroupAmount) } }); }}>ثبت قیمت گروه</Button></div><div className="flex flex-wrap gap-2 text-[11px] text-slate-500">{Object.entries(edit.customerPrices || {}).map(([id, price]) => <span key={id} className="rounded-lg bg-white px-2 py-1">{customers.find((customer) => customer.id === id)?.name || id}: {money(price)}</span>)}{Object.entries(edit.customerGroupPrices || {}).map(([group, price]) => <span key={group} className="rounded-lg bg-white px-2 py-1">گروه {group}: {money(price)}</span>)}</div></div>
+          <div className="space-y-2 rounded-xl bg-slate-50 p-3 sm:col-span-2"><div className="text-xs font-black">قیمت‌های ویژه فروش</div><div className="grid gap-2 sm:grid-cols-[1fr_140px_auto]"><select className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm" value={priceCustomerId} onChange={(event) => setPriceCustomerId(event.target.value)}><option value="">مشتری</option><CustomerOptions customers={customers.filter((customer) => customer.kind !== 'supplier')} /></select><FormattedInput onClear={() => setPriceCustomerAmount(null)} min={0} aria-label="قیمت مشتری" placeholder="قیمت مشتری" value={priceCustomerAmount} onValueChange={setPriceCustomerAmount} /><Button type="button" variant="outline" onClick={() => { if (!priceCustomerId || priceCustomerAmount === null || priceCustomerAmount < 0) return; setEdit({ ...edit, customerPrices: { ...(edit.customerPrices || {}), [priceCustomerId]: priceCustomerAmount } }); }}>افزودن</Button></div><div className="grid gap-2 sm:grid-cols-[1fr_140px_auto]"><Input placeholder="گروه مشتری (مثلاً همکار)" value={priceGroupName} onChange={(event) => setPriceGroupName(event.target.value)} /><FormattedInput onClear={() => setPriceGroupAmount(null)} min={0} aria-label="قیمت گروه" placeholder="قیمت گروه" value={priceGroupAmount} onValueChange={setPriceGroupAmount} /><Button type="button" variant="outline" onClick={() => { const key = priceGroupName.trim(); if (!key || priceGroupAmount === null || priceGroupAmount < 0) return; setEdit({ ...edit, customerGroupPrices: { ...(edit.customerGroupPrices || {}), [key]: priceGroupAmount } }); }}>ثبت قیمت گروه</Button></div><div className="flex flex-wrap gap-2 text-[11px] text-slate-500">{Object.entries(edit.customerPrices || {}).map(([id, price]) => <span key={id} className="rounded-lg bg-white px-2 py-1">{customers.find((customer) => customer.id === id)?.name || id}: {money(price)}</span>)}{Object.entries(edit.customerGroupPrices || {}).map(([group, price]) => <span key={group} className="rounded-lg bg-white px-2 py-1">گروه {group}: {money(price)}</span>)}</div></div>
           <div className="flex items-center justify-between gap-2 sm:col-span-2"><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={Boolean(edit.archived)} onChange={(event) => setEdit({ ...edit, archived: event.target.checked })} /> آرشیو شده</label><div className="flex justify-end gap-2"><Button variant="outline" onClick={() => void closeProductForm()}>انصراف</Button><Button disabled={submission.busy || !edit.name.trim()} onClick={() => submission.run(async () => { setFormError(''); const result = upsertProduct(edit); if (!result.ok) { setFormError(result.message || 'ذخیره کالا انجام نشد.'); return; } try { await flushAccountingPersistence(); } catch (error) { setFormError(error instanceof Error ? error.message : 'ذخیره کالا روی سرور انجام نشد. اطلاعات فرم حفظ شد.'); return; } productDraft.markClean(edit); setOpen(false); })}>ذخیره</Button></div></div>
         </div>}
       </DialogContent>

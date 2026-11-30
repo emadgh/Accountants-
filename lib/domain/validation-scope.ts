@@ -1,5 +1,6 @@
 import { ACCOUNTING_COLLECTIONS } from '../accounting-commands';
 import type { AccountingData } from '../types';
+import { paymentAllocations } from '../payment-allocations';
 
 /** Validate changed records and their dependants while retaining full lookup data. */
 export function validationScope(data: AccountingData, previous?: AccountingData) {
@@ -15,9 +16,13 @@ export function validationScope(data: AccountingData, previous?: AccountingData)
   const allPayments = [...previous.payments, ...data.payments];
   const allReturns = [...previous.returns, ...data.returns];
   for (const payment of allPayments) if (ids.payments.has(payment.id) || (payment.checkId && ids.checks.has(payment.checkId))) {
-    ids.payments.add(payment.id); if (payment.invoiceId) ids.invoices.add(payment.invoiceId);
+    ids.payments.add(payment.id);
+    for (const { invoiceId } of paymentAllocations(payment)) ids.invoices.add(invoiceId);
   }
   for (const document of allReturns) if (ids.returns.has(document.id)) ids.invoices.add(document.originalInvoiceId);
+  for (const adjustment of [...previous.adjustments, ...data.adjustments]) {
+    if (adjustment.closure && ids.adjustments.has(adjustment.id)) ids.invoices.add(adjustment.closure.invoiceId);
+  }
   // Catalogue reclassification preserves posting-time kinds; only deletion breaks links.
   for (const invoice of data.invoices) {
     const removedCustomer = ids.customers.has(invoice.customerId) && !data.customers.some((row) => row.id === invoice.customerId);
@@ -25,11 +30,12 @@ export function validationScope(data: AccountingData, previous?: AccountingData)
       && !data.products.some((row) => row.id === line.productId));
     if (removedCustomer || affectedProduct || (invoice.projectId && ids.projects.has(invoice.projectId) && !data.projects.some((row) => row.id === invoice.projectId))) ids.invoices.add(invoice.id);
   }
-  for (const payment of allPayments) if (payment.invoiceId && ids.invoices.has(payment.invoiceId)) ids.payments.add(payment.id);
+  for (const payment of allPayments) if (paymentAllocations(payment).some(({ invoiceId }) => ids.invoices.has(invoiceId))) ids.payments.add(payment.id);
   for (const document of allReturns) if (ids.invoices.has(document.originalInvoiceId)) ids.returns.add(document.id);
   for (const entry of data.journalEntries) {
     const source = entry.sourceType === 'invoice' ? ids.invoices : entry.sourceType === 'return' ? ids.returns
-      : entry.sourceType === 'payment' ? ids.payments : entry.sourceType === 'money-transaction' ? ids.moneyTransactions : undefined;
+      : entry.sourceType === 'payment' ? ids.payments : entry.sourceType === 'money-transaction' ? ids.moneyTransactions
+        : entry.sourceType === 'system' ? ids.adjustments : undefined;
     if (source?.has(entry.sourceId) || entry.lines.some((line) => ids.accounts.has(line.accountId) && !data.accounts.some((account) => account.id === line.accountId))) ids.journalEntries.add(entry.id);
   }
   for (const movement of data.stockMovements) if ((ids.products.has(movement.productId) && !data.products.some((row) => row.id === movement.productId))

@@ -1,4 +1,5 @@
 import type {
+  AccountAdjustment,
   CheckRecord,
   Customer,
   Invoice,
@@ -14,16 +15,18 @@ import {
   uid
 } from '../utils';
 import { productKindForInvoice } from './product-kind';
+import { closedInvoiceAmount } from '../balance-closures';
 
 export function withInvoiceStatuses(
   invoices: Invoice[],
   payments: Payment[],
   checks: CheckRecord[],
-  returns: ReturnDocument[] = []
+  returns: ReturnDocument[] = [],
+  adjustments: readonly AccountAdjustment[] = []
 ) {
   return invoices.map((invoice) => {
     if (invoice.status === 'draft' || invoice.status === 'void') return invoice;
-    const settled = settledForInvoice(invoice, payments, checks);
+    const settled = settledForInvoice(invoice, payments, checks) + closedInvoiceAmount(invoice.id, adjustments);
     const returnedAmount = returns
       .filter((document) => document.originalInvoiceId === invoice.id && document.status === 'final')
       .reduce((sum, document) => sum + Number(document.totalAmount || 0), 0);

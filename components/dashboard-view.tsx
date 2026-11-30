@@ -1,4 +1,7 @@
 'use client';
+import { RecordAction, RecordRow } from '@/components/ui/record-row';
+import { useRouter } from 'next/navigation';
+import { buildViewHref, invoiceViewHref, installmentHref } from '@/components/app-routes';
 import { paymentCapacity } from '@/lib/domain/payment-capacity';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -20,8 +23,9 @@ import { invoiceTotal, money } from '@/lib/utils';
 import { AlertTriangle, ArrowDownLeft, ArrowUpRight, Boxes, CircleDollarSign, Clock3, FileText, Users } from 'lucide-react';
 
 export function DashboardView() {
-  const { invoices, returns, payments, customers, products, checks, settings, projects } = useAccountingStore(useShallow((state) => ({ invoices: state.invoices, returns: state.returns, payments: state.payments, customers: state.customers, products: state.products, checks: state.checks, settings: state.settings, projects: state.projects })));
+  const { invoices, returns, payments, adjustments, customers, products, checks, settings, projects } = useAccountingStore(useShallow((state) => ({ invoices: state.invoices, returns: state.returns, payments: state.payments, adjustments: state.adjustments, customers: state.customers, products: state.products, checks: state.checks, settings: state.settings, projects: state.projects })));
   const navigation = useAccountingNavigation();
+  const router = useRouter();
   const saleInvoices = useMemo(() => invoices.filter((i) => i.kind === 'sale' && i.status !== 'draft' && i.status !== 'void'), [invoices]);
   const purchaseInvoices = useMemo(() => invoices.filter((i) => i.kind === 'purchase' && i.status !== 'draft' && i.status !== 'void'), [invoices]);
   const finalizedReturns = useMemo(() => returns.filter((document) => document.status === 'final'), [returns]);
@@ -29,12 +33,12 @@ export function DashboardView() {
   const purchaseReturns = finalizedReturns.filter((document) => document.kind === 'purchase-return').reduce((sum, document) => sum + document.totalAmount, 0);
   const totalSales = Math.max(0, saleInvoices.reduce((s, i) => s + invoiceTotal(i), 0) - saleReturns);
   const totalPurchases = Math.max(0, purchaseInvoices.reduce((s, i) => s + invoiceTotal(i), 0) - purchaseReturns);
-  const receivable = saleInvoices.reduce((sum, invoice) => sum + paymentCapacity(invoice, { payments, checks, returns }).outstanding, 0);
+  const receivable = saleInvoices.reduce((sum, invoice) => sum + paymentCapacity(invoice, { payments, checks, returns, adjustments }).outstanding, 0);
   const inventoryValue = products.filter((p) => p.kind === 'product' && !p.archived).reduce((s, p) => s + p.stock * Number(p.averageCost ?? p.buyPrice ?? 0), 0);
   const pendingChecks = checks.filter((c) => c.status === 'pending');
   const lowStock = products.filter((p) => p.kind === 'product' && !p.archived && p.stock <= p.minStock);
   const throughDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
-  const { overdue: overdueInvoices, upcoming: upcomingInvoices } = getReceivableDueBuckets(invoices, payments, checks, returns, todayIso(), throughDate);
+  const { overdue: overdueInvoices, upcoming: upcomingInvoices } = getReceivableDueBuckets(invoices, payments, checks, returns, todayIso(), throughDate, adjustments);
   const approvalProjects = projects.filter((project) => project.status === 'awaiting-approval');
   const salesPurchaseTrend = useMemo(() => {
     const range = lastJalaliMonthsRange(todayIso(), 12);
@@ -91,7 +95,20 @@ export function DashboardView() {
         <Panel padding="none" spotlight interactive>
         <div className="border-b border-slate-100 px-5 py-4"><div className="flex items-center gap-2 font-black"><FileText className="h-5 w-5 text-sky-600" /> آخرین فاکتورها</div></div>
         <div className="overflow-x-auto"><DataTable className="data-table min-w-[620px]"><thead><tr><th>شماره</th><th>طرف حساب</th><th>نوع</th><th>وضعیت</th><th>مبلغ کل</th></tr></thead><tbody>
-          {invoices.slice(0, 7).map((invoice) => <tr key={invoice.id}><td className="font-bold">{invoice.number}</td><td>{invoice.customerName}</td><td>{invoice.kind === 'sale' ? 'فروش' : 'خرید'}</td><td><Status status={invoice.status} /></td><td className="font-bold">{money(invoiceTotal(invoice))}</td></tr>)}
+          {invoices.slice(0, 7).map((invoice) => <RecordRow
+            key={invoice.id}
+            href={invoiceViewHref(invoice.id, invoice.kind)}
+          >
+            <td className="font-bold">
+              <RecordAction href={invoiceViewHref(invoice.id, invoice.kind)}>
+                {invoice.number}
+              </RecordAction>
+            </td>
+            <td>{invoice.customerName}</td>
+            <td>{invoice.kind === 'sale' ? 'فروش' : 'خرید'}</td>
+            <td><Status status={invoice.status} /></td>
+            <td className="font-bold">{money(invoiceTotal(invoice))}</td>
+          </RecordRow>)}
           {!invoices.length && <tr><td colSpan={5} className="py-12 text-center text-slate-400">فاکتوری ثبت نشده است.</td></tr>}
         </tbody></DataTable></div>
         </Panel>
@@ -99,13 +116,19 @@ export function DashboardView() {
 
       <div className="space-y-5">
         <Panel padding="none" spotlight interactive><div className="p-5"><div className="mb-4 flex items-center justify-between"><div className="flex items-center gap-2 font-black"><Clock3 className="h-5 w-5 text-amber-600" /> چک‌های در انتظار</div><Badge>{pendingChecks.length}</Badge></div>
-          <div className="space-y-3">{pendingChecks.slice(0, 4).map((check) => <div key={check.id} className="rounded-xl border border-slate-100 bg-slate-50 p-3"><div className="flex items-center justify-between gap-2"><span className="font-bold">{check.owner || 'بدون نام'}</span><span className="text-sm font-black text-slate-900">{money(check.amount)}</span></div><div className="mt-1 flex justify-between text-xs text-slate-500"><span>{check.bank} · {check.number}</span><span>سررسید {formatPersianDate(check.dueDate)}</span></div></div>)}{!pendingChecks.length && <div className="py-8 text-center text-sm text-slate-400">چک در انتظار ندارید.</div>}</div>
+          <div className="space-y-3">{pendingChecks.slice(0, 4).map((check) => <button type="button" key={check.id} onClick={() => navigation.openCheck(check.id)} className="w-full rounded-xl border border-slate-100 bg-slate-50 p-3 text-right hover:bg-sky-50"><div className="flex items-center justify-between gap-2"><span className="font-bold">{check.owner || 'بدون نام'}</span><span className="text-sm font-black text-slate-900">{money(check.amount)}</span></div><div className="mt-1 flex justify-between text-xs text-slate-500"><span>{check.bank} · {check.number}</span><span>سررسید {formatPersianDate(check.dueDate)}</span></div></button>)}{!pendingChecks.length && <div className="py-8 text-center text-sm text-slate-400">چک در انتظار ندارید.</div>}</div>
         </div></Panel>
         <Panel padding="none" spotlight interactive><div className="p-5"><div className="mb-4 flex items-center justify-between"><div className="flex items-center gap-2 font-black"><AlertTriangle className="h-5 w-5 text-rose-600" /> هشدار موجودی</div><Badge className={lowStock.length ? 'bg-rose-50 text-rose-700' : ''}>{lowStock.length}</Badge></div>
-          <div className="space-y-2">{lowStock.slice(0, 5).map((p) => <button key={p.id} onClick={() => navigation.navigate('inventory')} className="flex w-full items-center justify-between rounded-lg border border-slate-100 px-3 py-2 text-right text-sm hover:bg-rose-50"><span>{p.name}</span><span className="font-black text-rose-600">{money(p.stock)} {p.unit}</span></button>)}{!lowStock.length && <div className="py-5 text-center text-sm text-slate-400">موجودی‌ها در محدوده مناسب هستند.</div>}</div>
+          <div className="space-y-2">{lowStock.slice(0, 5).map((p) => <button key={p.id} onClick={() => router.push(buildViewHref('inventory', { recordId: p.id }))} className="flex w-full items-center justify-between rounded-lg border border-slate-100 px-3 py-2 text-right text-sm hover:bg-rose-50"><span>{p.name}</span><span className="font-black text-rose-600">{money(p.stock)} {p.unit}</span></button>)}{!lowStock.length && <div className="py-5 text-center text-sm text-slate-400">موجودی‌ها در محدوده مناسب هستند.</div>}</div>
         </div></Panel>
         <Panel padding="none" spotlight interactive><div className="p-5"><div className="mb-4 flex items-center justify-between"><div className="flex items-center gap-2 font-black"><CircleDollarSign className="h-5 w-5 text-sky-600" /> مطالبات و پیگیری</div><Badge>{overdueInvoices.length + upcomingInvoices.length + approvalProjects.length}</Badge></div>
-          <div className="space-y-2">{overdueInvoices.slice(0, 3).map((item) => <button key={item.id} onClick={() => navigation.viewInvoice(item.invoiceId, 'sale')} className="flex w-full items-center justify-between gap-2 rounded-xl border border-rose-100 bg-rose-50/70 px-3 py-2 text-right text-xs"><span className="truncate font-bold">{item.customerName} · {item.invoiceNumber}{item.downPayment ? ' · پیش‌پرداخت' : item.installmentNumber ? ` · قسط ${item.installmentNumber}` : ''} · {money(item.amount)}</span><span className="shrink-0 text-rose-700">سررسید گذشته</span></button>)}{upcomingInvoices.slice(0, 3).map((item) => <button key={item.id} onClick={() => navigation.viewInvoice(item.invoiceId, 'sale')} className="flex w-full items-center justify-between gap-2 rounded-xl border border-amber-100 bg-amber-50/70 px-3 py-2 text-right text-xs"><span className="truncate font-bold">{item.customerName} · {item.invoiceNumber}{item.downPayment ? ' · پیش‌پرداخت' : item.installmentNumber ? ` · قسط ${item.installmentNumber}` : ''} · {money(item.amount)}</span><span className="shrink-0">نزدیک سررسید</span></button>)}{approvalProjects.slice(0, 3).map((project) => <button key={project.id} onClick={() => navigation.navigate('projects', { projectId: project.id })} className="w-full rounded-xl border border-sky-100 bg-sky-50/70 px-3 py-2 text-right text-xs font-bold">پروژه منتظر تأیید: {project.title}</button>)}{!overdueInvoices.length && !upcomingInvoices.length && !approvalProjects.length && <div className="py-5 text-center text-sm text-slate-400">موردی برای پیگیری ندارید.</div>}</div>
+          <div className="space-y-2">{overdueInvoices.slice(0, 3).map((item) => <button key={item.id} onClick={() => router.push(installmentHref(item.invoiceId, item.installmentId) + '&from=dashboard')} className="flex w-full items-center justify-between gap-2 rounded-xl border border-rose-100 bg-rose-50/70 px-3 py-2 text-right text-xs"><span className="truncate font-bold">{item.customerName} · {item.invoiceNumber}{item.downPayment ? ' · پیش‌پرداخت' : item.installmentNumber ? ` · قسط ${item.installmentNumber}` : ''} · {money(item.amount)}</span><span className="shrink-0 text-rose-700">سررسید گذشته</span></button>)}{upcomingInvoices.slice(0, 3).map((item) => <button key={item.id} onClick={() => router.push(installmentHref(item.invoiceId, item.installmentId) + '&from=dashboard')} className="flex w-full items-center justify-between gap-2 rounded-xl border border-amber-100 bg-amber-50/70 px-3 py-2 text-right text-xs"><span className="truncate font-bold">{item.customerName} · {item.invoiceNumber}{item.downPayment ? ' · پیش‌پرداخت' : item.installmentNumber ? ` · قسط ${item.installmentNumber}` : ''} · {money(item.amount)}</span><span className="shrink-0">نزدیک سررسید</span></button>)}{approvalProjects.slice(0, 3).map((project) => <button key={project.id} onClick={() => navigation.navigate('projects', { projectId: project.id })} className="w-full rounded-xl border border-sky-100 bg-sky-50/70 px-3 py-2 text-right text-xs font-bold">پروژه منتظر تأیید: {project.title}</button>)}{!overdueInvoices.length && !upcomingInvoices.length && !approvalProjects.length && <div className="py-5 text-center text-sm text-slate-400">موردی برای پیگیری ندارید.</div>}</div>
+          <div className="mt-3 flex flex-wrap gap-x-3 gap-y-2 text-xs">
+            <RecordAction href={buildViewHref('receivables')}>مشاهده همه مطالبات</RecordAction>
+            {overdueInvoices.length > 0 && <RecordAction href="/receivables?filter=overdue">همه سررسیدهای گذشته</RecordAction>}
+            {upcomingInvoices.length > 0 && <RecordAction href="/receivables?filter=upcoming">همه سررسیدهای نزدیک</RecordAction>}
+            {approvalProjects.length > 0 && <RecordAction href="/projects?status=awaiting-approval">همه پروژه‌های منتظر تأیید</RecordAction>}
+          </div>
           <div className="mt-3 text-[11px] text-slate-400">{overdueInvoices.length} سررسید گذشته · {upcomingInvoices.length} تا ۷ روز آینده · {approvalProjects.length} پروژه منتظر تأیید</div>
         </div></Panel>
       </div>

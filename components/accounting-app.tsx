@@ -13,7 +13,8 @@ import { useAccountingStore } from '@/lib/store';
 import { notify } from '@/lib/feedback';
 import { pageTransitionVariants } from '@/lib/animation-config';
 import { GlobalSearchDialog } from '@/components/global-search/global-search-dialog';
-import { buildViewHref, getViewForPathname } from '@/components/app-routes';
+import { buildViewHref, getViewForPathname, invoiceViewHref, withInvoiceReturn } from '@/components/app-routes';
+import { requestPageLeave } from '@/hooks/use-leave-confirmation';
 import type { InvoiceKind } from '@/lib/types';
 
 type AccountingNavigation = {
@@ -70,8 +71,10 @@ export function AccountingApp({ onLogout, children }: { onLogout?: () => void; c
       return;
     }
     if (href === pendingHref.current) return;
-    pendingHref.current = href;
-    startNavigation(() => router.push(href));
+    requestPageLeave(() => {
+      pendingHref.current = href;
+      startNavigation(() => router.push(href));
+    });
   };
 
   useEffect(() => {
@@ -138,7 +141,7 @@ export function AccountingApp({ onLogout, children }: { onLogout?: () => void; c
   };
 
   const viewInvoice = (id: string, kind: InvoiceKind) => {
-    pushHref(buildViewHref(kind === 'sale' ? 'sale-new' : 'purchase-new', { invoiceId: id, invoiceMode: 'view' }));
+    pushHref(withInvoiceReturn(invoiceViewHref(id, kind), pathname + window.location.search));
   };
 
   const editInvoice = (id: string, kind: InvoiceKind) => {
@@ -148,7 +151,7 @@ export function AccountingApp({ onLogout, children }: { onLogout?: () => void; c
       viewInvoice(id, kind);
       return;
     }
-    pushHref(buildViewHref(kind === 'sale' ? 'sale-new' : 'purchase-new', { invoiceId: id, invoiceMode: 'edit' }));
+    pushHref(withInvoiceReturn(buildViewHref(kind === 'sale' ? 'sale-new' : 'purchase-new', { invoiceId: id, invoiceMode: 'edit' }), searchParams.get('returnTo') || pathname + window.location.search));
   };
 
   const newInvoice = (kind: InvoiceKind, projectId?: string) => {
@@ -203,7 +206,7 @@ export function AccountingApp({ onLogout, children }: { onLogout?: () => void; c
           <div className="mx-4"><AccountingRecoveryNotice /></div>
           <AppNavbar
             onSearch={() => { setMenuOpen(false); setSearchOpen(true); }}
-            onLogout={onLogout}
+            onLogout={onLogout ? () => requestPageLeave(onLogout) : undefined}
             onMenuToggle={() => setMenuOpen(true)}
             tableDensity={tableDensity}
             onTableDensityToggle={toggleTableDensity}
@@ -233,6 +236,7 @@ export function AccountingApp({ onLogout, children }: { onLogout?: () => void; c
           open={searchOpen}
           onOpenChange={setSearchOpen}
           onNavigate={navigate}
+          onOpenHref={pushHref}
           onOpenCustomer={(customerId) => { openCustomerLedger(customerId); setMenuOpen(false); }}
           onOpenInvoice={(invoiceId, kind) => { viewInvoice(invoiceId, kind); setMenuOpen(false); }}
         />

@@ -32,6 +32,7 @@ export function ReturnProgressBadge({ returned, total }: { returned: number; tot
 export function LedgerStatus({ status, effective, kind }: { status?: string; effective: boolean; kind: string }) {
   if (kind === 'opening') return <Badge>اول دوره</Badge>;
   if (kind === 'adjustment') return <Badge className="bg-violet-50 text-violet-700">اصلاحیه</Badge>;
+  if (kind === 'balance-closure') return <Badge className="bg-violet-50 text-violet-700">بستن مانده</Badge>;
   if (kind === 'void') return <Badge className="bg-rose-50 text-rose-700">باطل</Badge>;
   if (status === 'pending') return <Badge className="bg-amber-50 text-amber-700">در انتظار</Badge>;
   if (status === 'bounced') return <Badge className="bg-rose-50 text-rose-700">برگشتی</Badge>;

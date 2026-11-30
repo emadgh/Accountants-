@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -9,6 +9,7 @@ export interface SearchableOption {
   label: string;
   description?: string;
   keywords?: string;
+  groupLabel?: string;
 }
 
 export function SearchableSelect({
@@ -159,12 +160,13 @@ export function SearchableSelect({
       role="listbox"
       className="absolute z-[80] mt-1 max-h-64 w-full min-w-[220px] overflow-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xl"
     >
-      {filtered.map((option, index) => <button
+      {filtered.map((option, index) => <Fragment key={option.value || '__empty'}>
+        {option.groupLabel && option.groupLabel !== filtered[index - 1]?.groupLabel && <div role="presentation" className="border-t border-slate-100 px-2.5 py-2 text-xs font-bold text-slate-500">{option.groupLabel}</div>}
+        <button
         type="button"
         id={id + '-option-' + index}
         role="option"
         aria-selected={option.value === value}
-        key={option.value || '__empty'}
         className={cn('flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-right text-sm hover:bg-slate-50', activeIndex === index && 'bg-sky-50')}
         onMouseEnter={() => setActiveIndex(index)}
         onMouseDown={(event) => event.preventDefault()}
@@ -175,7 +177,8 @@ export function SearchableSelect({
           {option.description && <span className="mt-0.5 block truncate text-[10px] text-slate-500">{option.description}</span>}
         </span>
         {option.value === value && <Check className="h-4 w-4 shrink-0 text-sky-600" aria-hidden="true" />}
-      </button>)}
+        </button>
+      </Fragment>)}
       {!filtered.length && <div className="px-3 py-8 text-center text-xs text-slate-400">{emptyText}</div>}
     </div>}
   </div>;

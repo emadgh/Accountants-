@@ -1,0 +1,42 @@
+.row > td {
+  background-color: color-mix(in srgb, var(--row-accent, #0ea5e9) 4%, white);
+}
+
+.row > td:first-child {
+  box-shadow: inset -3px 0 var(--row-accent, #0ea5e9);
+}
+
+.row:hover > td,
+.row:focus-within > td {
+  background-color: color-mix(in srgb, var(--row-accent, #0ea5e9) 7%, white);
+}
+
+.blue { --row-accent: #3b82f6; }
+.indigo { --row-accent: #6366f1; }
+.green { --row-accent: #10b981; }
+.orange { --row-accent: #f97316; }
+.amber { --row-accent: #eab308; }
+.violet { --row-accent: #a855f7; }
+.cyan { --row-accent: #06b6d4; }
+.pink { --row-accent: #ec4899; }
+.rose { --row-accent: #f43f5e; }
+
+.marker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.marker::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--row-accent, #0ea5e9);
+  flex-shrink: 0;
+}
+
+.amount {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}

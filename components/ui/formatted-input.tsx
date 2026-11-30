@@ -17,6 +17,7 @@ type NumericProps = SharedProps & {
   format?: 'number';
   value: number | string | null | undefined;
   onValueChange: (value: number) => void;
+  onClear?: () => void;
   allowDecimal?: boolean;
   allowNegative?: boolean;
 };
@@ -94,6 +95,12 @@ function formatGroupedNumber(value: string) {
   return (negative ? '-' : '') + groupedInteger + (fraction === null ? '' : '.' + fraction);
 }
 
+const decimalFormatter = new Intl.NumberFormat('en-US', { useGrouping: false, maximumSignificantDigits: 21 });
+
+function decimalText(value: NumericProps['value']) {
+  return typeof value === 'number' && String(value).includes('e') ? decimalFormatter.format(value) : String(value ?? '');
+}
+
 export function formatCardNumber(value: string | null | undefined, maxDigits = 16) {
   const digits = onlyCardDigits(String(value || ''), maxDigits);
   return digits.replace(/(\d{4})(?=\d)/g, '$1 ');
@@ -113,7 +120,7 @@ export function formatPostalCode(value: string | null | undefined) {
 function formatTextValue(value: string | null | undefined, format: TextInputFormat, maxDigits: number) {
   if (format === 'card') return formatCardNumber(value, maxDigits);
   if (format === 'postalCode') return formatPostalCode(value);
-  if (format === 'iban') return formatIranIban(value);
+  if (format === 'iban') return cleanFormattedText(String(value || ''), format, maxDigits) ? formatIranIban(value) : '';
   return cleanFormattedText(String(value || ''), format, maxDigits);
 }
 
@@ -141,7 +148,7 @@ function selectionPosition(formatted: string, rawCharacterCount: number, format:
 
 function initialDisplay(props: FormattedInputProps) {
   if (isFormattedTextProps(props)) return formatTextValue(props.value, props.format, textFormatMaxDigits(props.format, props.maxDigits));
-  const raw = cleanNumber(String(props.value ?? ''), props.allowDecimal ?? true, props.allowNegative ?? false);
+  const raw = cleanNumber(decimalText(props.value), props.allowDecimal ?? true, props.allowNegative ?? false);
   return formatGroupedNumber(raw);
 }
 
@@ -151,7 +158,7 @@ function nativeInputProps(props: FormattedInputProps): React.InputHTMLAttributes
     return inputProps;
   }
 
-  const { format: _format, value: _value, onValueChange: _onValueChange, allowDecimal: _allowDecimal, allowNegative: _allowNegative, min: _min, max: _max, step: _step, unstyled: _unstyled, className: _className, ...inputProps } = props;
+  const { format: _format, value: _value, onValueChange: _onValueChange, onClear: _onClear, allowDecimal: _allowDecimal, allowNegative: _allowNegative, min: _min, max: _max, step: _step, unstyled: _unstyled, className: _className, ...inputProps } = props;
   return inputProps;
 }
 
@@ -209,21 +216,32 @@ export const FormattedInput = React.forwardRef<HTMLInputElement, FormattedInputP
     } else {
       const numericValue = parseNumber(raw);
       if (numericValue !== null) props.onValueChange(numericValue);
+      else if (!raw) props.onClear?.();
     }
   };
 
   const handleBlur = (event: React.FocusEvent<HTMLInputElement>) => {
     focused.current = false;
     pendingCaret.current = null;
+    if (props.readOnly) {
+      props.onBlur?.(event);
+      return;
+    }
     if (isFormattedTextProps(props)) {
       const formattedValue = cleanFormattedText(event.currentTarget.value, props.format, maxDigits);
       props.onValueChange(formattedValue);
       setDisplayValue(formatTextValue(formattedValue, props.format, maxDigits));
     } else {
       const raw = cleanNumber(event.currentTarget.value, allowDecimal, allowNegative);
-      const committedValue = parseNumber(raw) ?? 0;
-      props.onValueChange(committedValue);
-      setDisplayValue(formatGroupedNumber(String(committedValue)));
+      const parsed = parseNumber(raw);
+      if (parsed === null && props.onClear) {
+        props.onClear();
+        setDisplayValue('');
+      } else {
+        const committedValue = parsed ?? 0;
+        props.onValueChange(committedValue);
+        setDisplayValue(formatGroupedNumber(decimalText(committedValue)));
+      }
     }
     props.onBlur?.(event);
   };
@@ -241,7 +259,7 @@ export const FormattedInput = React.forwardRef<HTMLInputElement, FormattedInputP
 
     event.preventDefault();
     props.onValueChange(next);
-    setDisplayValue(formatGroupedNumber(String(next)));
+    setDisplayValue(formatGroupedNumber(decimalText(next)));
   };
 
   const { min, max, step, unstyled, className, dir, onFocus } = props;
@@ -264,7 +282,7 @@ export const FormattedInput = React.forwardRef<HTMLInputElement, FormattedInputP
     'aria-valuemin': isTextFormat ? undefined : numericAttribute(min),
     'aria-valuemax': isTextFormat ? undefined : numericAttribute(max),
     'aria-valuenow': isTextFormat ? undefined : parseNumber(cleanNumber(displayValue, allowDecimal, allowNegative)) ?? undefined,
-    maxLength: textFormat === 'iban' ? 32 : textFormat === 'card' ? maxDigits + Math.floor((maxDigits - 1) / 4) : textFormat === 'postalCode' ? 11 : textFormat ? maxDigits : undefined,
+    maxLength: textFormat === 'postalCode' ? 11 : textFormat && textFormat !== 'iban' && textFormat !== 'card' ? maxDigits : undefined,
     autoComplete: textFormat === 'card' ? 'cc-number' : inputProps.autoComplete,
     className: unstyled ? className : cn(isTextFormat ? 'text-left' : 'text-right', className),
   };

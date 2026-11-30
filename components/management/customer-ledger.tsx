@@ -1,4 +1,11 @@
 'use client';
+import { useUrlValue } from '@/hooks/use-url-value';
+import { CustomerOptions } from '@/components/ui/customer-options';
+import { LedgerEntryDetails } from './movement-details';
+import { LedgerInvoicePicker } from './ledger-invoice-picker';
+import { BalanceClosureDialog } from './balance-closure-dialog';
+import { RecordAction, RecordRow } from '@/components/ui/record-row';
+import { ledgerSourceHref } from '@/components/app-routes';
 import { AccountingRecoveryNotice } from '@/components/accounting-recovery-notice';
 import { useAsyncSubmission } from '@/hooks/use-persisted-action';
 import { useShallow } from 'zustand/react/shallow';
@@ -15,49 +22,69 @@ import { FormattedInput } from '@/components/ui/formatted-input';
 import { Input, Textarea } from '@/components/ui/input';
 import { JalaliDatePicker } from '@/components/ui/jalali-date-picker';
 import { MetricCard } from '@/components/ui/metric-card';
-import { confirmDialog, notify } from '@/lib/feedback';
-import { formatPersianDate, todayIso } from '@/lib/standards';
+import { confirmDialog, notify, promptDialog } from '@/lib/feedback';
+import { persistOperation } from '@/lib/operation-result';
+import { formatPersianDate, todayIso, toPersianDigits } from '@/lib/standards';
 import { flushAccountingPersistence } from '@/lib/storage';
+import { paymentAllocations } from '@/lib/payment-allocations';
+import { recordsById } from '@/lib/domain/indexes';
 import { useAccountingStore } from '@/lib/store';
 import type { CustomerLedgerEntry, InvoiceKind } from '@/lib/types';
-import { buildCustomerLedger, money, normalizeDateKey, uid } from '@/lib/utils';
+import { buildCustomerLedger, cn, money, normalizeDateKey, uid } from '@/lib/utils';
 import {
   ArrowDownToLine, ArrowUpFromLine,
   CircleDollarSign,
   FileText,
   Plus
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import { EmptyRow, LedgerStatus, PageHead } from './shared';
 import styles from './customer-ledger.module.css';
+import tint from '@/components/ui/tinted-table.module.css';
+
+const ledgerTones = {
+  opening: undefined,
+  sale: tint.blue,
+  purchase: tint.indigo,
+  receipt: tint.green,
+  payment: tint.orange,
+  check: tint.amber,
+  adjustment: tint.violet,
+  'balance-closure': tint.violet,
+  'sale-return': tint.cyan,
+  'purchase-return': tint.pink,
+  void: tint.rose,
+} satisfies Record<CustomerLedgerEntry['kind'], string | undefined>;
 
 function ledgerRowKind(entry: CustomerLedgerEntry): CustomerLedgerEntry['kind'] {
   return (entry.kind === 'receipt' || entry.kind === 'payment') && entry.status && entry.status !== 'effective'
     ? 'check' : entry.kind;
 }
 export function CustomerLedgerView({
-  initialCustomerId,
   onOpenInvoice,
 }: {
-  initialCustomerId?: string | null;
   onOpenInvoice?: (invoiceId: string, kind: InvoiceKind) => void;
 }) {
   const submission = useAsyncSubmission();
   const { customers, invoices, returns, payments, checks, adjustments, addAdjustment, settings } = useAccountingStore(useShallow((state) => ({ customers: state.customers, invoices: state.invoices, returns: state.returns, payments: state.payments, checks: state.checks, adjustments: state.adjustments, addAdjustment: state.addAdjustment, settings: state.settings })));
-  const [selectedId, setSelectedId] = useState(initialCustomerId || customers[0]?.id || '');
-  const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
-  const [filter, setFilter] = useState<'all' | 'invoice' | 'money' | 'check' | 'adjustment'>('all');
+  const defaultCustomerId = customers.find((item) => item.status !== 'archived')?.id ?? customers[0]?.id ?? '';
+  const [selectedId, setSelectedId] = useUrlValue<string>('customerId', defaultCustomerId);
+  const [fromDate, setFromDate] = useUrlValue<string>('from', '');
+  const [toDate, setToDate] = useUrlValue<string>('to', '');
+  const [filter, setFilter] = useUrlValue<'all' | 'invoice' | 'money' | 'check' | 'adjustment'>('type', 'all', (value) => value === 'invoice' || value === 'money' || value === 'check' || value === 'adjustment' ? value : 'all');
   const [adjustOpen, setAdjustOpen] = useState(false);
+  const [entryDetail, setEntryDetail] = useState<CustomerLedgerEntry | null>(null);
+  const [linkPaymentId, setLinkPaymentId] = useState<string | null>(null);
+  const [closureOpen, setClosureOpen] = useState(false);
+  const reversalIds = new Set(adjustments.flatMap((item) => item.closure?.reversalOf ? [item.closure.reversalOf] : []));
+  const reverseBalanceClosure = useAccountingStore((state) => state.reverseBalanceClosure);
+  const paymentsById = recordsById(payments);
+  const paymentToLink = linkPaymentId ? paymentsById.get(linkPaymentId) : undefined;
   const [adjustDirection, setAdjustDirection] = useState<'debit' | 'credit'>('debit');
   const [adjustAmount, setAdjustAmount] = useState(0);
   const [adjustDate, setAdjustDate] = useState(todayIso());
   const [adjustNote, setAdjustNote] = useState('');
-
-  useEffect(() => {
-    if (initialCustomerId) setSelectedId(initialCustomerId);
-  }, [initialCustomerId]);
 
   const customer = customers.find((item) => item.id === selectedId);
   const ledger = useMemo(
@@ -75,7 +102,7 @@ export function CustomerLedgerView({
     if (filter === 'invoice') return entry.kind === 'sale' || entry.kind === 'purchase' || entry.kind === 'void';
     if (filter === 'money') return entry.kind === 'receipt' || entry.kind === 'payment';
     if (filter === 'check') return entry.kind === 'check' || ((entry.kind === 'receipt' || entry.kind === 'payment') && !!entry.status && entry.status !== 'effective');
-    return entry.kind === 'adjustment' || entry.kind === 'opening';
+    return entry.kind === 'adjustment' || entry.kind === 'balance-closure' || entry.kind === 'opening';
   });
   const currentBalance = ledger.length ? ledger[ledger.length - 1].balance : 0;
   const visibleDebit = visible.reduce((sum, entry) => sum + entry.debit, 0);
@@ -111,17 +138,20 @@ export function CustomerLedgerView({
   });
 
   return <div className="space-y-5">
-    <PageHead title="دفتر حساب طرف حساب" subtitle="گردش بدهکار/بستانکار، مانده جاری، اسناد مبنا و اصلاحیه‌های قابل ردیابی" action={<Button disabled={!customer} onClick={() => setAdjustOpen(true)}><Plus className="h-4 w-4" /> ثبت اصلاحیه</Button>} />
+    <PageHead title="دفتر حساب طرف حساب" subtitle="گردش بدهکار/بستانکار، مانده جاری، اسناد مبنا و اصلاحیه‌های قابل ردیابی" action={<div className="flex flex-wrap gap-2">
+      <Button variant="outline" disabled={!customer || currentBalance <= 0.0001} onClick={() => setClosureOpen(true)}>بستن مانده</Button>
+      <Button disabled={!customer} onClick={() => setAdjustOpen(true)}><Plus className="h-4 w-4" /> ثبت اصلاحیه</Button>
+    </div>} />
 
     <Card>
       <CardContent className="grid gap-3 md:grid-cols-[1.3fr_.8fr_.8fr_1fr]">
         <Field label="طرف حساب">
           <select className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm" value={selectedId} onChange={(e) => setSelectedId(e.target.value)}>
-            <option value="">انتخاب...</option>{customers.map((item) => <option key={item.id} value={item.id}>{item.code} — {item.name}</option>)}
+            <option value="">انتخاب...</option><CustomerOptions customers={customers} label={(item) => item.code + ' — ' + item.name} />
           </select>
         </Field>
-        <Field label="از تاریخ"><Input value={fromDate} onChange={(e) => setFromDate(e.target.value)} placeholder="۱۴۰۵/۰۱/۰۱" /></Field>
-        <Field label="تا تاریخ"><Input value={toDate} onChange={(e) => setToDate(e.target.value)} placeholder="۱۴۰۵/۱۲/۲۹" /></Field>
+        <Field label="از تاریخ"><JalaliDatePicker clearable value={fromDate} onChange={setFromDate} placeholder="از تاریخ" /></Field>
+        <Field label="تا تاریخ"><JalaliDatePicker clearable value={toDate} onChange={setToDate} placeholder="تا تاریخ" /></Field>
         <Field label="نوع گردش"><select className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm" value={filter} onChange={(e) => setFilter(e.target.value as typeof filter)}><option value="all">همه</option><option value="invoice">فاکتورها</option><option value="money">دریافت / پرداخت</option><option value="check">چک‌ها</option><option value="adjustment">اول دوره / اصلاحیه</option></select></Field>
       </CardContent>
     </Card>
@@ -138,24 +168,59 @@ export function CustomerLedgerView({
           <div><CardTitle>{customer.name}</CardTitle><div className="mt-1 text-xs text-slate-500">کد شخص {customer.code} · {visible.length} گردش در فیلتر فعلی</div></div>
           <Badge className={currentBalance > 0 ? 'bg-rose-50 text-rose-700' : currentBalance < 0 ? 'bg-emerald-50 text-emerald-700' : ''}>{currentBalance > 0 ? 'بدهکار' : currentBalance < 0 ? 'بستانکار' : 'تسویه'}</Badge>
         </CardHeader>
-        <div className="table-wrap"><DataTable className="data-table min-w-[980px]">
+        <div className="table-wrap"><DataTable className={cn('data-table', styles.table)}>
+          <colgroup>
+            <col className={styles.dateColumn} />
+            <col className={styles.descriptionColumn} />
+            <col />
+            <col span={2} className={styles.amountColumn} />
+            <col className={styles.balanceColumn} />
+            <col className={styles.documentColumn} />
+          </colgroup>
           <thead><tr><th>تاریخ</th><th>شرح</th><th>مرجع</th><th>بدهکار</th><th>بستانکار</th><th>مانده</th><th>وضعیت / سند</th></tr></thead>
           <tbody>
-            {visible.map((entry) => <tr key={entry.id} className={styles.row} data-ledger-kind={ledgerRowKind(entry)}>
-              <td>{entry.date === 'ابتدای دوره' ? entry.date : formatPersianDate(entry.date)}</td>
-              <td><div className={styles.kindLabel}>{entry.title}</div>{entry.note && <div className="mt-1 max-w-[360px] text-[11px] leading-5 text-slate-500">{entry.note}</div>}{!entry.effective && entry.nominalAmount ? <div className="mt-1 text-[10px] text-amber-600">مبلغ اسمی {money(entry.nominalAmount)}؛ بدون اثر در مانده</div> : null}</td>
-              <td>{entry.reference || '—'}</td>
-              <td className={entry.debit ? styles.debit : styles.emptyAmount}>{entry.debit ? money(entry.debit) : '—'}</td>
-              <td className={entry.credit ? styles.credit : styles.emptyAmount}>{entry.credit ? money(entry.credit) : '—'}</td>
-              <td className={styles.balance}>{money(Math.abs(entry.balance))}{entry.balance > 0 ? ' بدهکار' : entry.balance < 0 ? ' بستانکار' : ''}</td>
-              <td><div className="flex flex-wrap items-center gap-2"><LedgerStatus status={entry.status} effective={entry.effective} kind={entry.kind} />{entry.invoiceId && entry.invoiceKind && onOpenInvoice && <Button variant="ghost" size="sm" onClick={() => onOpenInvoice(entry.invoiceId!, entry.invoiceKind!)}><FileText className="h-3.5 w-3.5" /> سند مبنا</Button>}{entry.invoiceId && entry.invoiceKind && (entry.kind === 'sale' || entry.kind === 'purchase' || entry.kind === 'void') && <InvoicePaymentHistoryButton invoiceId={entry.invoiceId} />}</div></td>
-            </tr>)}
+            {visible.map((entry) => {
+              const href = ledgerSourceHref(entry);
+              const open = () => setEntryDetail(entry);
+              const { paymentId } = entry;
+              const payment = paymentId ? paymentsById.get(paymentId) : undefined;
+              const allocationCount = payment ? paymentAllocations(payment).length : 0;
+              const canAllocate = payment && (entry.effective || entry.status === 'pending' || allocationCount > 0);
+              const allocationAction = payment?.direction === 'receipt' ? 'تخصیص دریافت' : 'تخصیص پرداخت';
+              const reference = entry.reference || (href ? 'نمایش سند' : 'جزئیات');
+              const closureId = entry.adjustmentId;
+              const canReverse = closureId && entry.credit > 0 && !reversalIds.has(closureId);
+              return <RecordRow key={entry.id} href={href} onOpen={open} className={cn(tint.row, ledgerTones[ledgerRowKind(entry)])} data-ledger-kind={ledgerRowKind(entry)}>
+              <td className="whitespace-nowrap">{entry.date === 'ابتدای دوره' ? entry.date : formatPersianDate(entry.date)}</td>
+              <td><div className={cn(tint.marker, styles.kindLabel)}>{entry.title}</div>{entry.note && <div className="mt-1 max-w-[360px] text-[11px] leading-5 text-slate-500">{entry.note}</div>}{!entry.effective && entry.nominalAmount ? <div className="mt-1 text-[10px] text-amber-600">مبلغ اسمی {money(entry.nominalAmount)}؛ بدون اثر در مانده</div> : null}</td>
+              <td><div className="truncate" title={reference}><RecordAction href={href} onOpen={open}>{reference}</RecordAction></div></td>
+              <td className={entry.debit ? cn(tint.amount, styles.debit) : styles.emptyAmount}>{entry.debit ? money(entry.debit) : '—'}</td>
+              <td className={entry.credit ? cn(tint.amount, styles.credit) : styles.emptyAmount}>{entry.credit ? money(entry.credit) : '—'}</td>
+              <td className={cn(tint.amount, styles.balance)}>{money(Math.abs(entry.balance))}{entry.balance > 0 ? ' بدهکار' : entry.balance < 0 ? ' بستانکار' : ''}</td>
+              <td><div className="flex items-center gap-1.5 whitespace-nowrap">
+                <LedgerStatus status={entry.status} effective={entry.effective} kind={entry.kind} />
+                {!payment && !closureId && entry.invoiceId && entry.invoiceKind && onOpenInvoice && <Button variant="ghost" size="sm" onClick={() => onOpenInvoice(entry.invoiceId!, entry.invoiceKind!)}><FileText className="h-3.5 w-3.5" /> سند مبنا</Button>}
+                {canReverse && <Button type="button" variant="outline" size="sm" disabled={submission.busy} onClick={() => void submission.run(async () => {
+                  const reason = await promptDialog('با ثبت برگشت، این مبلغ دوباره به ماندهٔ فاکتور اضافه می‌شود. دلیل را وارد کنید.', { title: 'برگشت سند بستن مانده', confirmLabel: 'ثبت برگشت' });
+                  if (!reason?.trim()) return;
+                  const result = await persistOperation(() => reverseBalanceClosure(closureId, reason));
+                  notify(result.ok ? 'سند برگشت ثبت شد.' : result.message || 'ثبت برگشت انجام نشد.', result.ok ? 'success' : 'error');
+                })}>ثبت برگشت</Button>}
+                {canAllocate && <Button type="button" variant="outline" size="sm" aria-label={allocationCount ? `${allocationAction}، ${allocationCount} فاکتور مرتبط` : allocationAction}
+                  onClick={() => setLinkPaymentId(payment.id)}>{allocationCount ? `تخصیص · ${toPersianDigits(allocationCount)} فاکتور` : allocationAction}</Button>}
+                {entry.invoiceId && entry.invoiceKind && (entry.kind === 'sale' || entry.kind === 'purchase' || entry.kind === 'void') && <InvoicePaymentHistoryButton invoiceId={entry.invoiceId} />}
+              </div></td>
+            </RecordRow>;
+            })}
             {!visible.length && <EmptyRow cols={7} text="گردشی مطابق فیلتر فعلی وجود ندارد." />}
           </tbody>
         </DataTable></div>
       </Card>
     </> : <Card><CardContent className="py-16 text-center text-slate-400">برای مشاهده دفتر حساب، یک طرف حساب انتخاب کنید.</CardContent></Card>}
 
+    <LedgerEntryDetails entry={entryDetail} currency={settings.currency} onClose={() => setEntryDetail(null)} />
+    {closureOpen && customer && <BalanceClosureDialog key={customer.id} customerId={customer.id} balance={currentBalance} currency={settings.currency} onClose={() => setClosureOpen(false)} />}
+    {paymentToLink && <LedgerInvoicePicker key={paymentToLink.id} payment={paymentToLink} currency={settings.currency} onClose={() => setLinkPaymentId(null)} />}
     <Dialog open={adjustOpen} onOpenChange={setAdjustOpen}>
       <DialogContent>
         <AccountingRecoveryNotice /><DialogHeader><DialogTitle className="text-lg font-black">ثبت اصلاحیه حساب</DialogTitle><DialogDescription className="text-sm text-slate-500">اصلاحیه به‌عنوان یک گردش مستقل ذخیره می‌شود و مانده اول دوره یا اسناد قبلی را بازنویسی نمی‌کند.</DialogDescription></DialogHeader>

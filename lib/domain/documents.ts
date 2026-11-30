@@ -6,6 +6,8 @@ import {
 } from '../accounting';
 import { seedData } from '../data';
 import { INVOICE_TEMPLATES, isInvoicePaperSize, isInvoiceTemplateId } from '../invoice-templates';
+import { closedInvoiceAmount } from '../balance-closures';
+import { paymentsByInvoice } from '../payment-allocations';
 import { formatDocumentNumber } from '../standards';
 import type {
   BusinessSettings,
@@ -148,7 +150,7 @@ export function documentsActions({ set, get, uid = randomUid }: DomainContext): 
       const merged = previous
         ? state.invoices.map((item) => (item.id === next.id ? next : item))
         : [next, ...state.invoices];
-      const invoices = withInvoiceStatuses(merged, state.payments, state.checks, state.returns);
+      const invoices = withInvoiceStatuses(merged, state.payments, state.checks, state.returns, state.adjustments);
       const saved = invoices.find((item) => item.id === next.id) || next;
       const newMovements = inventory.stockMovements.slice(state.stockMovements.length);
       const journalEntries = [
@@ -182,7 +184,7 @@ export function documentsActions({ set, get, uid = randomUid }: DomainContext): 
       }
       if (payment) {
         if (!['cash', 'card'].includes(payment.method)) return { ok: false, message: 'فروش سریع فقط دریافت نقد یا کارت را می‌پذیرد.' };
-        if (payment.invoiceId !== next.id || payment.customerId !== next.customerId || payment.direction !== 'receipt') {
+        if (payment.allocations !== undefined || payment.invoiceId !== next.id || payment.customerId !== next.customerId || payment.direction !== 'receipt') {
           return { ok: false, message: 'مشخصات دریافت با فاکتور فروش همخوانی ندارد.' };
         }
         if (!Number.isFinite(payment.amount) || payment.amount <= 0 || payment.amount > invoiceTotal(next)) {
@@ -191,7 +193,7 @@ export function documentsActions({ set, get, uid = randomUid }: DomainContext): 
         if (state.payments.some((item) => item.id === payment.id || item.documentNumber === payment.documentNumber)) {
           return { ok: false, message: 'شناسه یا شماره سند دریافت تکراری است.' };
         }
-        const outstanding = invoiceOutstandingAmount(next, state.payments, state.checks, state.returns);
+        const outstanding = invoiceOutstandingAmount(next, state.payments, state.checks, state.returns, state.adjustments);
         const reserved = invoiceReservedByPendingChecks(next, state.payments, state.checks);
         if (payment.amount > outstanding - reserved + 0.0001) return { ok: false, message: 'مبلغ دریافت از مانده آزاد فاکتور بیشتر است.' };
       }
@@ -201,7 +203,7 @@ export function documentsActions({ set, get, uid = randomUid }: DomainContext): 
         ? state.invoices.map((item) => item.id === next.id ? next : item)
         : [next, ...state.invoices];
       const payments = payment ? [payment, ...state.payments] : state.payments;
-      const invoices = withInvoiceStatuses(merged, payments, state.checks, state.returns);
+      const invoices = withInvoiceStatuses(merged, payments, state.checks, state.returns, state.adjustments);
       const saved = invoices.find((item) => item.id === next.id) || next;
       const newMovements = inventory.stockMovements.slice(state.stockMovements.length);
       const journalEntries = [
@@ -247,7 +249,8 @@ export function documentsActions({ set, get, uid = randomUid }: DomainContext): 
           state.invoices.map((item) => item.id === next.id ? next : item),
           state.payments,
           state.checks,
-          state.returns
+          state.returns,
+          state.adjustments
         );
         const saved = invoices.find((item) => item.id === next.id) || next;
         set({ invoices });
@@ -284,7 +287,7 @@ export function documentsActions({ set, get, uid = randomUid }: DomainContext): 
       const appliedInventory = applyInvoiceInventory(baseProducts, reversedInventory.stockMovements, next, 1, 'revision');
       if (!appliedInventory.ok) return { ok: false, message: appliedInventory.message };
       const merged = state.invoices.map((item) => (item.id === next.id ? next : item));
-      const invoices = withInvoiceStatuses(merged, state.payments, state.checks, state.returns);
+      const invoices = withInvoiceStatuses(merged, state.payments, state.checks, state.returns, state.adjustments);
       const saved = invoices.find((item) => item.id === next.id) || next;
       const reversals = reverseActiveSourceEntries(
         state.journalEntries,
@@ -312,8 +315,11 @@ export function documentsActions({ set, get, uid = randomUid }: DomainContext): 
         return { ok: false, message: 'فقط فاکتور قطعی قابل ابطال است.' };
       }
       if (!reason.trim()) return { ok: false, message: 'دلیل ابطال را وارد کنید.' };
-      if (state.payments.some((payment) => payment.invoiceId === id)) {
-        return { ok: false, message: 'این فاکتور دریافت/پرداخت متصل دارد. ابتدا تراکنش‌های مرتبط را اصلاح یا حذف کنید.' };
+      if (closedInvoiceAmount(id, state.adjustments) > 0.0001) {
+        return { ok: false, message: 'ابتدا سند بستن ماندهٔ این فاکتور را برگشت بزنید.' };
+      }
+      if (paymentsByInvoice(state.payments).has(id)) {
+        return { ok: false, message: 'این فاکتور دریافت/پرداخت متصل دارد. ابتدا تخصیص تراکنش‌های مرتبط را بردارید.' };
       }
       if (state.returns.some((document) => document.originalInvoiceId === id && document.status === 'final')) {
         return { ok: false, message: 'این فاکتور مرجوعی قطعی دارد. ابتدا اسناد مرجوعی مرتبط را ابطال کنید.' };
@@ -433,7 +439,7 @@ export function documentsActions({ set, get, uid = randomUid }: DomainContext): 
       const returns = previous
         ? state.returns.map((item) => item.id === next.id ? next : item)
         : [next, ...state.returns];
-      const invoices = withInvoiceStatuses(state.invoices, state.payments, state.checks, returns);
+      const invoices = withInvoiceStatuses(state.invoices, state.payments, state.checks, returns, state.adjustments);
       const newMovements = inventory.stockMovements.slice(state.stockMovements.length);
       const journalEntries = [
         ...state.journalEntries,
@@ -465,7 +471,7 @@ export function documentsActions({ set, get, uid = randomUid }: DomainContext): 
       const inventory = applyReturnInventory(state.products, state.stockMovements, previous, originalInvoice, -1, 'return-void-reversal');
       if (!inventory.ok) return { ok: false, message: inventory.message };
       const returns = state.returns.map((item) => item.id === id ? next : item);
-      const invoices = withInvoiceStatuses(state.invoices, state.payments, state.checks, returns);
+      const invoices = withInvoiceStatuses(state.invoices, state.payments, state.checks, returns, state.adjustments);
       const reversals = reverseActiveSourceEntries(
         state.journalEntries,
         'return',

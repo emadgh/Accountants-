@@ -2,6 +2,7 @@ import type {
   Account,
   AccountAdjustment,
   AccountingData,
+  BalanceClosureKind,
   CheckRecord,
   Invoice,
   JournalAction,
@@ -17,6 +18,7 @@ import type {
 } from './types';
 import { effectivePaymentAmount, invoiceLineNet, invoiceTotal, resolvedPaymentDirection, uid } from './utils';
 import { productKindForInvoice } from './domain/product-kind';
+import { balanceClosureLabels, isBalanceClosureKind } from './balance-closures';
 
 export const SYSTEM_ACCOUNTS: Account[] = [
   { id: 'acct_cash', code: '1101', name: 'صندوق', type: 'asset', normalBalance: 'debit', systemKey: 'cash', active: true },
@@ -34,7 +36,7 @@ export const SYSTEM_ACCOUNTS: Account[] = [
 ];
 
 export function normalizeAccounts(accounts?: Account[]) {
-  const custom = (accounts || []).filter((account) => !account.systemKey);
+  const custom = (accounts || []).filter((account) => !account.systemKey || isBalanceClosureKind(account.systemKey));
   const overrides = new Map((accounts || []).filter((account) => account.systemKey).map((account) => [account.systemKey, account]));
   return [
     ...SYSTEM_ACCOUNTS.map((system) => ({ ...system, ...(overrides.get(system.systemKey!) || {}), id: system.id, systemKey: system.systemKey })),
@@ -42,8 +44,20 @@ export function normalizeAccounts(accounts?: Account[]) {
   ];
 }
 
+export function ensureBalanceClosureAccount(accounts: Account[], kind: BalanceClosureKind): Account[] {
+  if (accounts.some((account) => account.systemKey === kind)) return accounts;
+  const id = `acct_balance_closure_${kind}`;
+  const codes = { 'small-difference': 5203, forgiveness: 4103, 'bad-debt': 5204 };
+  const base = String(codes[kind]);
+  let code = base;
+  let suffix = 1;
+  while (accounts.some((account) => account.code === code)) code = `${base}-${suffix++}`;
+  return [...accounts, { id, code, name: balanceClosureLabels[kind], systemKey: kind,
+    type: kind === 'forgiveness' ? 'revenue' : 'expense', normalBalance: 'debit', active: true }];
+}
+
 export function systemAccountId(accounts: Account[], key: SystemAccountKey) {
-  return accounts.find((account) => account.systemKey === key)?.id || SYSTEM_ACCOUNTS.find((account) => account.systemKey === key)!.id;
+  return accounts.find((account) => account.systemKey === key)?.id || SYSTEM_ACCOUNTS.find((account) => account.systemKey === key)?.id || '';
 }
 
 export function journalTotals(entry: Pick<JournalEntry, 'lines'>) {
@@ -284,6 +298,14 @@ export function journalForMoneyTransaction(transaction: MoneyTransaction, accoun
 
 export function journalForCustomerAdjustment(adjustment: AccountAdjustment, accounts: Account[]) {
   const amount = Math.abs(Number(adjustment.amount || 0));
+  if (adjustment.closure) {
+    const offset = systemAccountId(accounts, adjustment.closure.kind);
+    const receivable = systemAccountId(accounts, 'accounts-receivable');
+    const reversed = !!adjustment.closure.reversalOf;
+    const result = entry(adjustment.date, adjustment.note, 'system', adjustment.id, adjustment.closure.invoiceId, 'post',
+      reversed ? [line(receivable, amount), line(offset, 0, amount)] : [line(offset, amount), line(receivable, 0, amount)]);
+    return result ? [result] : [];
+  }
   const result = entry(
     adjustment.date,
     adjustment.note,

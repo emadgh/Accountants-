@@ -59,10 +59,11 @@ export function SettingsView() {
 
   return <div className="space-y-5">
     <PageHead title="تنظیمات" subtitle="تنظیمات عمومی اسناد، شماره‌گذاری و نسخه پشتیبان" action={<Button disabled={submission.busy} onClick={() => void saveGlobalSettings()}>ذخیره تنظیمات عمومی</Button>} />
-    <Card><CardHeader><CardTitle>تجربهٔ کاری این دستگاه</CardTitle></CardHeader><CardContent className="grid gap-3 sm:grid-cols-2"><Field label="چیدمان منو" description="فقط ترتیب میان‌برها تغییر می‌کند؛ همه امکانات در دسترس می‌مانند."><select className="h-10 rounded-xl border border-slate-200 bg-white px-3" value={preferences.menuPreset} onChange={(event) => updatePreferences({ menuPreset: event.target.value as MenuPreset })}><option value="services">خدمات و طراحی</option><option value="individual">فردی و فریلنسر</option><option value="retail">فروشگاهی</option></select></Field><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={preferences.reducedEffects} onChange={(event) => updatePreferences({ reducedEffects: event.target.checked })} />کاهش افکت‌های بصری و حرکت</label></CardContent></Card>
+    <nav aria-label="بخش‌های تنظیمات" className="flex flex-wrap gap-4 text-sm font-bold text-sky-700"><a className="underline" href="#workspace">چیدمان منو و ظاهر</a><a className="underline" href="#document-settings">تنظیمات اسناد</a><a className="underline" href="#backup">نسخه پشتیبان</a></nav>
+    <Card id="workspace" className="scroll-mt-24"><CardHeader><CardTitle>تجربهٔ کاری این دستگاه</CardTitle></CardHeader><CardContent className="grid gap-3 sm:grid-cols-2"><Field label="چیدمان منو" description="انتخاب روی همین دستگاه بلافاصله اعمال می‌شود. همه امکانات در دسترس می‌مانند."><select className="h-10 rounded-xl border border-slate-200 bg-white px-3" value={preferences.menuPreset} onChange={(event) => updatePreferences({ menuPreset: event.target.value as MenuPreset })}><option value="services">خدمات و طراحی</option><option value="individual">فردی و فریلنسر</option><option value="retail">فروشگاهی</option></select></Field><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={preferences.reducedEffects} onChange={(event) => updatePreferences({ reducedEffects: event.target.checked })} />کاهش افکت‌های بصری و حرکت</label></CardContent></Card>
     {submission.error && <p role="alert" className="text-sm text-rose-600">{submission.error}</p>}
     <div className="grid gap-5 xl:grid-cols-[1fr_.72fr]">
-      <Card>
+      <Card id="document-settings" className="scroll-mt-24">
         <CardHeader><CardTitle>تنظیمات عمومی اسناد</CardTitle></CardHeader>
         <CardContent className="grid gap-3 sm:grid-cols-2">
           <Field label="واحد پول"><select className="h-10 w-full rounded-xl border border-slate-200 px-3 text-sm" value={draft.currency} onChange={(e) => setDraft({ ...draft, currency: e.target.value as 'تومان' | 'ریال' })}><option value="تومان">تومان</option><option value="ریال">ریال</option></select></Field>
@@ -91,7 +92,7 @@ export function SettingsView() {
       </Card>
 
       <div className="space-y-5">
-        <StorageBackupPanel />
+        <div id="backup" className="scroll-mt-24"><StorageBackupPanel /></div>
         <YasImporterPanel />
         <Card><CardHeader><CardTitle className="text-rose-700">پاک‌کردن داده‌های حسابداری</CardTitle></CardHeader><CardContent><p className="mb-3 text-sm text-slate-600">پیش از پاک‌سازی یک Snapshot کامل ایجاد می‌شود. حساب مدیر و نسخه‌های پشتیبان حفظ می‌شوند.</p><Button variant="danger" onClick={resetDatabase}><Trash2 />پاک‌کردن و شروع دوباره</Button></CardContent></Card>
       </div>

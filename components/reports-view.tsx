@@ -1,4 +1,8 @@
 'use client';
+import { CustomerOptions } from '@/components/ui/customer-options';
+import { LedgerEntryDetails, StockMovementDetails } from '@/components/management/movement-details';
+import { RecordAction, RecordRow } from '@/components/ui/record-row';
+import { buildViewHref, invoiceViewHref, ledgerSourceHref, stockSourceHref, withInvoiceReturn } from '@/components/app-routes';
 import { asOfInventory, before, daysAgoIso, inRange, invoiceAmountForProduct, movementLabel, movementSortKey, normalizedDate, productNames, returnAmountForProduct } from '@/lib/domain/report-calculations';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -15,7 +19,7 @@ import { buildTimeSeries } from '@/lib/chart-data';
 import { downloadCsv, downloadExcel, type ExportCell } from '@/lib/report-export';
 import { formatPersianDate, todayIso } from '@/lib/standards';
 import { useAccountingStore } from '@/lib/store';
-import type { InvoiceKind } from '@/lib/types';
+import type { CustomerLedgerEntry, InvoiceKind, StockMovement } from '@/lib/types';
 import { buildCustomerLedger, invoiceLineNet, money } from '@/lib/utils';
 import {
   Archive,
@@ -31,6 +35,8 @@ import {
   Users,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { useUrlValue } from '@/hooks/use-url-value';
 
 type ReportTab = 'sales' | 'product-sales' | 'balances' | 'checks' | 'inventory' | 'ledger' | 'cardex';
 
@@ -53,14 +59,18 @@ export function ReportsView({ onOpenInvoice, onOpenCustomer, onOpenCheck }: {
     stockMovements,
     settings, } = useAccountingStore(useShallow((state) => ({ customers: state.customers, products: state.products, invoices: state.invoices, returns: state.returns, payments: state.payments, checks: state.checks, adjustments: state.adjustments, stockMovements: state.stockMovements, settings: state.settings })));
 
-  const [tab, setTab] = useState<ReportTab>('sales');
-  const [fromDate, setFromDate] = useState(daysAgoIso(30));
-  const [toDate, setToDate] = useState(todayIso());
-  const [customerId, setCustomerId] = useState('');
-  const [productId, setProductId] = useState('');
-  const [documentKind, setDocumentKind] = useState<'all' | 'sale' | 'purchase'>('all');
-  const [selectedLedgerCustomerId, setSelectedLedgerCustomerId] = useState(customers[0]?.id || '');
-  const [selectedCardexProductId, setSelectedCardexProductId] = useState(products.find((item) => item.kind === 'product')?.id || '');
+  const [tab, setTab] = useUrlValue<ReportTab>('tab', 'sales', (value) => ['sales', 'product-sales', 'balances', 'checks', 'inventory', 'ledger', 'cardex'].includes(value) ? value as ReportTab : 'sales');
+  const query = useSearchParams().toString();
+  const sourceReport = '/reports' + (query ? '?' + query : '');
+  const [entryDetail, setEntryDetail] = useState<CustomerLedgerEntry | null>(null);
+  const [movementDetail, setMovementDetail] = useState<StockMovement | null>(null);
+  const [fromDate, setFromDate] = useUrlValue<string>('from', daysAgoIso(30));
+  const [toDate, setToDate] = useUrlValue<string>('to', todayIso());
+  const [customerId, setCustomerId] = useUrlValue<string>('customerId', '');
+  const [productId, setProductId] = useUrlValue<string>('productId', '');
+  const [documentKind, setDocumentKind] = useUrlValue<'all' | 'sale' | 'purchase'>('kind', 'all', (value) => value === 'sale' || value === 'purchase' ? value : 'all');
+  const [selectedLedgerCustomerId, setSelectedLedgerCustomerId] = useUrlValue<string>('ledgerCustomerId', customers.find((item) => item.status !== 'archived')?.id ?? customers[0]?.id ?? '');
+  const [selectedCardexProductId, setSelectedCardexProductId] = useUrlValue<string>('cardexProductId', products.find((item) => item.kind === 'product')?.id || '');
 
   const postedInvoices = useMemo(
     () => invoices.filter((invoice) => invoice.status !== 'draft' && invoice.status !== 'void'),
@@ -116,6 +126,8 @@ export function ReportsView({ onOpenInvoice, onOpenCustomer, onOpenCheck }: {
   const salesRows = useMemo(() => {
     const invoiceRows = filteredInvoices.map((invoice) => ({
       key: 'invoice-' + invoice.id,
+      href: invoiceViewHref(invoice.id, invoice.kind),
+      customerId: invoice.customerId,
       date: invoice.date,
       type: invoice.kind === 'sale' ? 'فروش' : 'خرید',
       number: invoice.number,
@@ -128,6 +140,8 @@ export function ReportsView({ onOpenInvoice, onOpenCustomer, onOpenCheck }: {
     }));
     const returnRows = filteredReturns.map((document) => ({
       key: 'return-' + document.id,
+      href: buildViewHref('returns', { recordId: document.id }),
+      customerId: document.customerId,
       date: document.date,
       type: document.kind === 'sale-return' ? 'مرجوعی فروش' : 'مرجوعی خرید',
       number: document.number,
@@ -144,14 +158,14 @@ export function ReportsView({ onOpenInvoice, onOpenCustomer, onOpenCheck }: {
   }, [filteredInvoices, filteredReturns, productId, products]);
 
   const productSalesRows = useMemo(() => {
-    const rows = new Map<string, { name: string; category: string; quantity: number; sales: number; returns: number }>();
+    const rows = new Map<string, { productId?: string; name: string; category: string; quantity: number; sales: number; returns: number }>();
     const productInfo = new Map(products.map((product) => [product.id, product]));
     const keyFor = (productId: string | undefined, description: string) => productId || `manual:${description.trim().toLowerCase()}`;
     for (const invoice of postedInvoices.filter((item) => item.kind === 'sale' && inRange(item.date, fromDate, toDate) && (!customerId || item.customerId === customerId))) {
       for (const item of invoice.items) {
         const key = keyFor(item.productId, item.description);
         const product = item.productId ? productInfo.get(item.productId) : undefined;
-        const row = rows.get(key) || { name: product?.name || item.description || 'شرح دستی', category: product?.category || (product ? 'بدون دسته' : 'خدمات دستی'), quantity: 0, sales: 0, returns: 0 };
+        const row = rows.get(key) || { productId: product?.id, name: product?.name || item.description || 'شرح دستی', category: product?.category || (product ? 'بدون دسته' : 'خدمات دستی'), quantity: 0, sales: 0, returns: 0 };
         row.quantity += Number(item.qty || 0);
         row.sales += invoiceLineNet(item);
         rows.set(key, row);
@@ -161,13 +175,13 @@ export function ReportsView({ onOpenInvoice, onOpenCustomer, onOpenCheck }: {
       for (const item of document.items) {
         const key = keyFor(item.productId, item.description);
         const product = item.productId ? productInfo.get(item.productId) : undefined;
-        const row = rows.get(key) || { name: product?.name || item.description || 'شرح دستی', category: product?.category || (product ? 'بدون دسته' : 'خدمات دستی'), quantity: 0, sales: 0, returns: 0 };
+        const row = rows.get(key) || { productId: product?.id, name: product?.name || item.description || 'شرح دستی', category: product?.category || (product ? 'بدون دسته' : 'خدمات دستی'), quantity: 0, sales: 0, returns: 0 };
         row.quantity -= Number(item.qty || 0);
         row.returns += Number(item.qty || 0) * Number(item.unitPrice || 0);
         rows.set(key, row);
       }
     }
-    return [...rows.values()].map((row) => ({ ...row, netSales: row.sales - row.returns })).sort((left, right) => right.netSales - left.netSales);
+    return [...rows.entries()].map(([key, row]) => ({ key, ...row, netSales: row.sales - row.returns })).sort((left, right) => right.netSales - left.netSales);
   }, [postedInvoices, finalizedReturns, products, fromDate, toDate, customerId]);
 
   const categorySalesRows = useMemo(() => {
@@ -411,7 +425,7 @@ export function ReportsView({ onOpenInvoice, onOpenCustomer, onOpenCheck }: {
     <Card className="screen-only">
       <CardContent className="grid gap-4 lg:grid-cols-[1fr_1fr_1.2fr_1.2fr]">
         <label className="space-y-1.5 lg:col-span-2"><span className="block text-xs font-bold text-slate-600">بازه تاریخ</span><JalaliDateRangePicker value={{ from: fromDate, to: toDate }} onChange={(range) => { setFromDate(range.from); setToDate(range.to); }} /></label>
-        {(tab === 'sales' || tab === 'product-sales' || tab === 'balances' || tab === 'checks') && <label className="space-y-1.5"><span className="block text-xs font-bold text-slate-600">طرف حساب</span><select className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm" value={customerId} onChange={(event) => setCustomerId(event.target.value)}><option value="">همه طرف حساب‌ها</option>{customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.code} — {customer.name}</option>)}</select></label>}
+        {(tab === 'sales' || tab === 'product-sales' || tab === 'balances' || tab === 'checks') && <label className="space-y-1.5"><span className="block text-xs font-bold text-slate-600">طرف حساب</span><select className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm" value={customerId} onChange={(event) => setCustomerId(event.target.value)}><option value="">همه طرف حساب‌ها</option><CustomerOptions customers={customers} label={(customer) => customer.code + ' — ' + customer.name} /></select></label>}
         {(tab === 'sales' || tab === 'inventory') && <label className="space-y-1.5"><span className="block text-xs font-bold text-slate-600">کالا / خدمت</span><select className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm" value={productId} onChange={(event) => setProductId(event.target.value)}><option value="">همه کالا و خدمات</option>{products.map((product) => <option key={product.id} value={product.id}>{product.code} — {product.name}</option>)}</select></label>}
         {tab === 'sales' && <label className="space-y-1.5"><span className="block text-xs font-bold text-slate-600">نوع سند</span><select className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm" value={documentKind} onChange={(event) => setDocumentKind(event.target.value as 'all' | 'sale' | 'purchase')}><option value="all">فروش و خرید</option><option value="sale">فقط فروش</option><option value="purchase">فقط خرید</option></select></label>}
       </CardContent>
@@ -445,14 +459,19 @@ export function ReportsView({ onOpenInvoice, onOpenCustomer, onOpenCheck }: {
           <CardHeader><CardTitle>جزئیات فروش، خرید و مرجوعی</CardTitle></CardHeader>
           <div className="table-wrap"><DataTable className="data-table min-w-[920px]">
             <thead><tr><th>تاریخ</th><th>نوع</th><th>شماره</th><th>طرف حساب</th><th>کالا / خدمت</th><th>مبلغ</th></tr></thead>
-            <tbody>{salesRows.map((row) => <tr key={row.key}><td>{formatPersianDate(row.date)}</td><td><Badge className={row.sign < 0 ? 'bg-rose-50 text-rose-700' : row.type === 'فروش' ? 'bg-emerald-50 text-emerald-700' : 'bg-sky-50 text-sky-700'}>{row.type}</Badge></td><td className="font-bold">{onOpenInvoice ? <button type="button" className="text-sky-700 underline-offset-4 hover:underline" onClick={() => onOpenInvoice(row.sourceInvoiceId, row.sourceInvoiceKind)} aria-label={'نمایش فاکتور مرجع ' + row.number}>{row.number}</button> : row.number}</td><td>{row.customer}</td><td>{row.products || '—'}</td><td className={row.sign < 0 ? 'font-black text-rose-700' : 'font-black'}>{row.sign < 0 ? '− ' : ''}{money(row.amount)} {settings.currency}</td></tr>)}{!salesRows.length && <EmptyRow cols={6} text="سندی در این بازه و فیلتر وجود ندارد." />}</tbody>
+            <tbody>{salesRows.map((row) => {
+              const href = row.sign < 0 ? row.href : withInvoiceReturn(row.href, sourceReport);
+              return <RecordRow key={row.key} href={href}><td>{formatPersianDate(row.date)}</td><td><Badge className={row.sign < 0 ? 'bg-rose-50 text-rose-700' : row.type === 'فروش' ? 'bg-emerald-50 text-emerald-700' : 'bg-sky-50 text-sky-700'}>{row.type}</Badge></td><td><RecordAction href={href}>{row.number}</RecordAction>{row.sign < 0 && onOpenInvoice && <div><RecordAction onOpen={() => onOpenInvoice(row.sourceInvoiceId, row.sourceInvoiceKind)}>فاکتور مبنا</RecordAction></div>}</td><td><RecordAction href={row.customerId ? buildViewHref('ledger', { customerId: row.customerId }) : undefined}>{row.customer}</RecordAction></td><td>{row.products || '—'}</td><td className={row.sign < 0 ? 'font-black text-rose-700' : 'font-black'}>{row.sign < 0 ? '− ' : ''}{money(row.amount)} {settings.currency}</td></RecordRow>;
+            })}{!salesRows.length && <EmptyRow cols={6} text="سندی در این بازه و فیلتر وجود ندارد." />}</tbody>
           </DataTable></div>
         </Card>
       </>}
 
       {tab === 'product-sales' && <>
         <div className="grid gap-4 sm:grid-cols-3"><MetricCard title="فروش خالص کالاها" value={money(productSalesRows.reduce((sum, row) => sum + row.netSales, 0)) + ' ' + settings.currency} /><MetricCard title="تعداد کالای/خدمت فروخته‌شده" value={money(productSalesRows.reduce((sum, row) => sum + row.quantity, 0))} /><MetricCard title="دسته‌های دارای فروش" value={String(categorySalesRows.length)} /></div>
-        <Card><CardHeader><CardTitle>فروش و مرجوعی به تفکیک کالا</CardTitle></CardHeader><div className="table-wrap"><DataTable className="data-table"><thead><tr><th>کالا / خدمت</th><th>دسته</th><th>تعداد خالص</th><th>فروش ناخالص</th><th>مرجوعی</th><th>فروش خالص</th></tr></thead><tbody>{productSalesRows.map((row) => <tr key={row.name + row.category}><td className="font-bold">{row.name}</td><td>{row.category}</td><td>{money(row.quantity)}</td><td>{money(row.sales)}</td><td className="text-rose-600">{money(row.returns)}</td><td className="font-black">{money(row.netSales)} {settings.currency}</td></tr>)}{!productSalesRows.length && <EmptyRow cols={6} text="فروشی در بازه انتخاب‌شده ثبت نشده است." />}</tbody></DataTable></div></Card>
+        <Card><CardHeader><CardTitle>فروش و مرجوعی به تفکیک کالا</CardTitle></CardHeader><div className="table-wrap"><DataTable className="data-table"><thead><tr><th>کالا / خدمت</th><th>دسته</th><th>تعداد خالص</th><th>فروش ناخالص</th><th>مرجوعی</th><th>فروش خالص</th></tr></thead><tbody>{productSalesRows.map((row) => {
+          const href = row.productId ? buildViewHref('products', { recordId: row.productId }) : undefined;
+          return <RecordRow key={row.key} href={href}><td><RecordAction href={href}>{row.name}</RecordAction></td><td>{row.category}</td><td>{money(row.quantity)}</td><td>{money(row.sales)}</td><td className="text-rose-600">{money(row.returns)}</td><td className="font-black">{money(row.netSales)} {settings.currency}</td></RecordRow>; })}{!productSalesRows.length && <EmptyRow cols={6} text="فروشی در بازه انتخاب‌شده ثبت نشده است." />}</tbody></DataTable></div></Card>
         <Card><CardHeader><CardTitle>جمع فروش به تفکیک دسته</CardTitle></CardHeader><div className="table-wrap"><DataTable className="data-table"><thead><tr><th>دسته</th><th>تعداد خالص</th><th>فروش</th><th>مرجوعی</th><th>فروش خالص</th></tr></thead><tbody>{categorySalesRows.map((row) => <tr key={row.category}><td className="font-bold">{row.category}</td><td>{money(row.quantity)}</td><td>{money(row.sales)}</td><td className="text-rose-600">{money(row.returns)}</td><td className="font-black">{money(row.netSales)} {settings.currency}</td></tr>)}{!categorySalesRows.length && <EmptyRow cols={5} text="دسته فروشی ثبت نشده است." />}</tbody></DataTable></div></Card>
       </>}
 
@@ -465,7 +484,7 @@ export function ReportsView({ onOpenInvoice, onOpenCustomer, onOpenCheck }: {
         <BalancesChart data={balanceChartRows} currency={settings.currency} />
         <Card><CardHeader><CardTitle>بدهکاران و بستانکاران</CardTitle></CardHeader><div className="table-wrap"><DataTable className="data-table min-w-[900px]">
           <thead><tr><th>کد</th><th>طرف حساب</th><th>مانده ابتدای بازه</th><th>بدهکار بازه</th><th>بستانکار بازه</th><th>مانده پایان بازه</th><th>وضعیت</th><th>عملیات</th></tr></thead>
-          <tbody>{balanceRows.map((row) => <tr key={row.customer.id}><td>{row.customer.code}</td><td className="font-bold">{row.customer.name}</td><td>{money(Math.abs(row.opening))}{row.opening > 0 ? ' بدهکار' : row.opening < 0 ? ' بستانکار' : ''}</td><td className="text-rose-700">{money(row.debit)}</td><td className="text-emerald-700">{money(row.credit)}</td><td className="font-black">{money(Math.abs(row.closing))}</td><td>{row.closing > 0 ? <Badge className="bg-rose-50 text-rose-700">بدهکار</Badge> : row.closing < 0 ? <Badge className="bg-emerald-50 text-emerald-700">بستانکار</Badge> : <Badge>تسویه</Badge>}</td><td>{onOpenCustomer && <Button variant="ghost" size="sm" onClick={() => onOpenCustomer(row.customer.id)}><BookOpen className="h-3.5 w-3.5" /> دفتر حساب</Button>}</td></tr>)}{!balanceRows.length && <EmptyRow cols={8} text="گردش یا مانده‌ای در این بازه وجود ندارد." />}</tbody>
+          <tbody>{balanceRows.map((row) => <RecordRow key={row.customer.id} href={buildViewHref('ledger', { customerId: row.customer.id })}><td>{row.customer.code}</td><td><RecordAction href={buildViewHref('ledger', { customerId: row.customer.id })}>{row.customer.name}</RecordAction></td><td>{money(Math.abs(row.opening))}{row.opening > 0 ? ' بدهکار' : row.opening < 0 ? ' بستانکار' : ''}</td><td className="text-rose-700">{money(row.debit)}</td><td className="text-emerald-700">{money(row.credit)}</td><td className="font-black">{money(Math.abs(row.closing))}</td><td>{row.closing > 0 ? <Badge className="bg-rose-50 text-rose-700">بدهکار</Badge> : row.closing < 0 ? <Badge className="bg-emerald-50 text-emerald-700">بستانکار</Badge> : <Badge>تسویه</Badge>}</td><td>{onOpenCustomer && <Button variant="ghost" size="sm" onClick={() => onOpenCustomer(row.customer.id)}><BookOpen className="h-3.5 w-3.5" /> دفتر حساب</Button>}</td></RecordRow>)}{!balanceRows.length && <EmptyRow cols={8} text="گردش یا مانده‌ای در این بازه وجود ندارد." />}</tbody>
         </DataTable></div></Card>
       </>}
 
@@ -481,7 +500,7 @@ export function ReportsView({ onOpenInvoice, onOpenCustomer, onOpenCheck }: {
         />
         <Card><CardHeader><CardTitle>چک‌ها بر اساس سررسید</CardTitle></CardHeader><div className="table-wrap"><DataTable className="data-table min-w-[960px]">
           <thead><tr><th>سند</th><th>شماره چک</th><th>طرف حساب</th><th>نوع</th><th>بانک</th><th>سررسید</th><th>مبلغ</th><th>وضعیت</th><th>عملیات</th></tr></thead>
-          <tbody>{checkRows.map(({ check, customerName, timing }) => <tr key={check.id}><td className="font-bold">{check.documentNumber}</td><td>{check.number}</td><td>{customerName}</td><td>{check.direction === 'received' ? 'دریافتی' : 'پرداختی'}</td><td>{check.bank || '—'}</td><td>{formatPersianDate(check.dueDate)}</td><td className="font-black">{money(check.amount)} {settings.currency}</td><td><Badge className={timing === 'سررسید گذشته' ? 'bg-rose-50 text-rose-700' : timing === 'آینده' ? 'bg-amber-50 text-amber-700' : timing === 'برگشتی' ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'}>{timing}</Badge></td><td>{onOpenCheck && <Button variant="ghost" size="sm" onClick={() => onOpenCheck(check.id)}><FileText className="h-3.5 w-3.5" /> جزئیات</Button>}</td></tr>)}{!checkRows.length && <EmptyRow cols={9} text="چکی در این بازه وجود ندارد." />}</tbody>
+          <tbody>{checkRows.map(({ check, customerName, timing }) => <RecordRow key={check.id} href={buildViewHref('checks', { checkId: check.id })}><td><RecordAction href={buildViewHref('checks', { checkId: check.id })}>{check.documentNumber}</RecordAction></td><td>{check.number}</td><td>{customerName}</td><td>{check.direction === 'received' ? 'دریافتی' : 'پرداختی'}</td><td>{check.bank || '—'}</td><td>{formatPersianDate(check.dueDate)}</td><td className="font-black">{money(check.amount)} {settings.currency}</td><td><Badge className={timing === 'سررسید گذشته' ? 'bg-rose-50 text-rose-700' : timing === 'آینده' ? 'bg-amber-50 text-amber-700' : timing === 'برگشتی' ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'}>{timing}</Badge></td><td>{onOpenCheck && <Button variant="ghost" size="sm" onClick={() => onOpenCheck(check.id)}><FileText className="h-3.5 w-3.5" /> جزئیات</Button>}</td></RecordRow>)}{!checkRows.length && <EmptyRow cols={9} text="چکی در این بازه وجود ندارد." />}</tbody>
         </DataTable></div></Card>
       </>}
 
@@ -494,12 +513,12 @@ export function ReportsView({ onOpenInvoice, onOpenCustomer, onOpenCheck }: {
         <InventoryValueChart data={inventoryChartRows} currency={settings.currency} />
         <Card><CardHeader><CardTitle>موجودی و گردش کالا</CardTitle></CardHeader><div className="table-wrap"><DataTable className="data-table min-w-[980px]">
           <thead><tr><th>کد</th><th>کالا</th><th>ورود</th><th>خروج</th><th>موجودی پایان بازه</th><th>میانگین هزینه</th><th>ارزش</th><th>حداقل</th><th>وضعیت</th></tr></thead>
-          <tbody>{inventoryRows.map((row) => <tr key={row.product.id}><td>{row.product.code}</td><td className="font-bold">{row.product.name}</td><td className="text-emerald-700">{money(row.incoming)} {row.product.unit}</td><td className="text-rose-700">{money(row.outgoing)} {row.product.unit}</td><td className="font-black">{money(row.stock)} {row.product.unit}</td><td>{money(row.averageCost)} {settings.currency}</td><td>{money(row.value)} {settings.currency}</td><td>{money(row.product.minStock)}</td><td>{row.belowMin ? <Badge className="bg-rose-50 text-rose-700">زیر حداقل</Badge> : <Badge className="bg-emerald-50 text-emerald-700">مناسب</Badge>}</td></tr>)}{!inventoryRows.length && <EmptyRow cols={9} text="کالایی مطابق فیلتر وجود ندارد." />}</tbody>
+          <tbody>{inventoryRows.map((row) => <RecordRow key={row.product.id} href={buildViewHref('inventory', { recordId: row.product.id })}><td><RecordAction href={buildViewHref('products', { recordId: row.product.id })}>{row.product.code}</RecordAction></td><td><RecordAction href={buildViewHref('inventory', { recordId: row.product.id })}>{row.product.name}</RecordAction></td><td className="text-emerald-700">{money(row.incoming)} {row.product.unit}</td><td className="text-rose-700">{money(row.outgoing)} {row.product.unit}</td><td className="font-black">{money(row.stock)} {row.product.unit}</td><td>{money(row.averageCost)} {settings.currency}</td><td>{money(row.value)} {settings.currency}</td><td>{money(row.product.minStock)}</td><td>{row.belowMin ? <Badge className="bg-rose-50 text-rose-700">زیر حداقل</Badge> : <Badge className="bg-emerald-50 text-emerald-700">مناسب</Badge>}</td></RecordRow>)}{!inventoryRows.length && <EmptyRow cols={9} text="کالایی مطابق فیلتر وجود ندارد." />}</tbody>
         </DataTable></div></Card>
       </>}
 
       {tab === 'ledger' && <>
-        <Card className="screen-only"><CardContent><label className="space-y-1.5"><span className="block text-xs font-bold text-slate-600">طرف حساب دفتر</span><select className="h-10 w-full max-w-md rounded-xl border border-slate-200 bg-white px-3 text-sm" value={selectedLedgerCustomerId} onChange={(event) => setSelectedLedgerCustomerId(event.target.value)}>{customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.code} — {customer.name}</option>)}</select></label></CardContent></Card>
+        <Card className="screen-only"><CardContent><label className="space-y-1.5"><span className="block text-xs font-bold text-slate-600">طرف حساب دفتر</span><select className="h-10 w-full max-w-md rounded-xl border border-slate-200 bg-white px-3 text-sm" value={selectedLedgerCustomerId} onChange={(event) => setSelectedLedgerCustomerId(event.target.value)}><CustomerOptions customers={customers} label={(customer) => customer.code + ' — ' + customer.name} /></select></label></CardContent></Card>
         <div className="grid gap-4 sm:grid-cols-4">
           <MetricCard title="مانده ابتدای بازه" value={money(Math.abs(ledgerOpening)) + (ledgerOpening > 0 ? ' بدهکار' : ledgerOpening < 0 ? ' بستانکار' : '')} />
           <MetricCard title="بدهکار بازه" value={money(ledgerDebit) + ' ' + settings.currency} />
@@ -509,7 +528,12 @@ export function ReportsView({ onOpenInvoice, onOpenCustomer, onOpenCheck }: {
         <LedgerBalanceChart data={ledgerChartRows} currency={settings.currency} />
         <Card><CardHeader><CardTitle>دفتر {selectedLedgerCustomer?.name || 'طرف حساب'}</CardTitle></CardHeader><div className="table-wrap"><DataTable className="data-table min-w-[840px]">
           <thead><tr><th>تاریخ</th><th>شرح</th><th>مرجع</th><th>بدهکار</th><th>بستانکار</th></tr></thead>
-          <tbody>{ledgerRows.map((entry) => <tr key={entry.id}><td>{formatPersianDate(entry.date)}</td><td className="font-bold">{entry.title}</td><td>{entry.reference || '—'}</td><td className="text-rose-700">{entry.debit ? money(entry.debit) : '—'}</td><td className="text-emerald-700">{entry.credit ? money(entry.credit) : '—'}</td></tr>)}{!ledgerRows.length && <EmptyRow cols={5} text="گردشی در این بازه وجود ندارد." />}</tbody>
+          <tbody>{ledgerRows.map((entry) => {
+            const source = ledgerSourceHref(entry);
+            const href = source?.startsWith('/sales/new?') || source?.startsWith('/purchases/new?') ? withInvoiceReturn(source, sourceReport) : source;
+            const open = () => setEntryDetail(entry);
+            return <RecordRow key={entry.id} href={href} onOpen={open}><td>{formatPersianDate(entry.date)}</td><td className="font-bold">{entry.title}</td><td><RecordAction href={href} onOpen={open}>{entry.reference || (href ? 'نمایش سند' : 'جزئیات')}</RecordAction></td><td className="text-rose-700">{entry.debit ? money(entry.debit) : '—'}</td><td className="text-emerald-700">{entry.credit ? money(entry.credit) : '—'}</td></RecordRow>;
+          })}{!ledgerRows.length && <EmptyRow cols={5} text="گردشی در این بازه وجود ندارد." />}</tbody>
         </DataTable></div></Card>
       </>}
 
@@ -524,9 +548,16 @@ export function ReportsView({ onOpenInvoice, onOpenCustomer, onOpenCheck }: {
         <CardexStockChart data={cardexChartRows} unit={selectedCardexProduct?.unit || ''} />
         <Card><CardHeader><CardTitle>کاردکس {selectedCardexProduct?.name || 'کالا'}</CardTitle></CardHeader><div className="table-wrap"><DataTable className="data-table min-w-[940px]">
           <thead><tr><th>تاریخ</th><th>نوع حرکت</th><th>مرجع</th><th>ورود</th><th>خروج</th><th>مانده</th><th>میانگین بعد حرکت</th><th>بهای واحد</th></tr></thead>
-          <tbody>{cardexRows.map((movement) => <tr key={movement.id}><td>{formatPersianDate(movement.date)}</td><td className="font-bold">{movementLabel(movement)}</td><td>{movement.sourceReference || '—'}</td><td className="text-emerald-700">{movement.quantity > 0 ? money(movement.quantity) : '—'}</td><td className="text-rose-700">{movement.quantity < 0 ? money(Math.abs(movement.quantity)) : '—'}</td><td className="font-black">{money(movement.balanceAfter)} {selectedCardexProduct?.unit}</td><td>{money(movement.averageCostAfter)} {settings.currency}</td><td>{money(movement.unitCost)} {settings.currency}</td></tr>)}{!cardexRows.length && <EmptyRow cols={8} text="حرکتی در این بازه وجود ندارد." />}</tbody>
+          <tbody>{cardexRows.map((movement) => {
+            const source = stockSourceHref(movement);
+            const href = movement.sourceType === 'invoice' && source ? withInvoiceReturn(source, sourceReport) : source;
+            const open = () => setMovementDetail(movement);
+            return <RecordRow key={movement.id} href={href} onOpen={open}><td>{formatPersianDate(movement.date)}</td><td className="font-bold">{movementLabel(movement)}</td><td><RecordAction href={href} onOpen={open}>{movement.sourceReference || (href ? 'نمایش سند' : 'جزئیات')}</RecordAction></td><td className="text-emerald-700">{movement.quantity > 0 ? money(movement.quantity) : '—'}</td><td className="text-rose-700">{movement.quantity < 0 ? money(Math.abs(movement.quantity)) : '—'}</td><td className="font-black">{money(movement.balanceAfter)} {selectedCardexProduct?.unit}</td><td>{money(movement.averageCostAfter)} {settings.currency}</td><td>{money(movement.unitCost)} {settings.currency}</td></RecordRow>;
+          })}{!cardexRows.length && <EmptyRow cols={8} text="حرکتی در این بازه وجود ندارد." />}</tbody>
         </DataTable></div></Card>
       </>}
     </div>
+    <LedgerEntryDetails entry={entryDetail} currency={settings.currency} onClose={() => setEntryDetail(null)} />
+    <StockMovementDetails movement={movementDetail} currency={settings.currency} onClose={() => setMovementDetail(null)} />
   </div>;
 }

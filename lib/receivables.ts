@@ -1,9 +1,11 @@
-import type { CheckRecord, Invoice, Payment, ReturnDocument } from './types';
-import { effectivePaymentAmount, invoiceTotal, normalizeDateKey } from './utils';
+import type { AccountAdjustment, CheckRecord, Invoice, Payment, ReturnDocument } from './types';
+import { invoiceTotal, normalizeDateKey, settledForInvoice } from './utils';
+import { closedInvoiceAmount } from './balance-closures';
 
 export interface ReceivableDueItem {
   id: string;
   invoiceId: string;
+  installmentId: string;
   invoiceNumber: string;
   customerName: string;
   dueDate: string;
@@ -12,7 +14,7 @@ export interface ReceivableDueItem {
   downPayment?: boolean;
 }
 
-function invoiceDueItems(invoice: Invoice, payments: Payment[], checks: CheckRecord[], returns: ReturnDocument[]) {
+function invoiceDueItems(invoice: Invoice, payments: Payment[], checks: CheckRecord[], returns: ReturnDocument[], adjustments: readonly AccountAdjustment[]) {
   let installmentNumber = 0;
   const installments = invoice.installments?.length
     ? invoice.installments.map((item) => {
@@ -32,9 +34,7 @@ function invoiceDueItems(invoice: Invoice, payments: Payment[], checks: CheckRec
     returnRemainder -= amount;
   }
 
-  const collected = payments
-    .filter((payment) => payment.invoiceId === invoice.id && payment.direction === 'receipt')
-    .reduce((sum, payment) => sum + effectivePaymentAmount(payment, checks), 0);
+  const collected = settledForInvoice(invoice, payments, checks) + closedInvoiceAmount(invoice.id, adjustments);
   let collectionRemainder = collected;
   return installments.map((installment) => {
     const allocated = Math.min(installment.amount, collectionRemainder);
@@ -43,6 +43,7 @@ function invoiceDueItems(invoice: Invoice, payments: Payment[], checks: CheckRec
     return {
       id: `${invoice.id}:${installment.id}`,
       invoiceId: invoice.id,
+      installmentId: installment.id,
       invoiceNumber: invoice.number,
       customerName: invoice.customerName,
       dueDate: installment.dueDate,
@@ -53,6 +54,13 @@ function invoiceDueItems(invoice: Invoice, payments: Payment[], checks: CheckRec
   }).filter((item) => item.amount > 0.01);
 }
 
+export function getReceivableDueItems(invoices: Invoice[], payments: Payment[], checks: CheckRecord[], returns: ReturnDocument[], adjustments: readonly AccountAdjustment[] = []) {
+  return invoices
+    .filter((invoice) => invoice.kind === 'sale' && invoice.status !== 'draft' && invoice.status !== 'void')
+    .flatMap((invoice) => invoiceDueItems(invoice, payments, checks, returns, adjustments))
+    .sort((left, right) => normalizeDateKey(left.dueDate).localeCompare(normalizeDateKey(right.dueDate)));
+}
+
 export function getReceivableDueBuckets(
   invoices: Invoice[],
   payments: Payment[],
@@ -60,13 +68,11 @@ export function getReceivableDueBuckets(
   returns: ReturnDocument[],
   today: string,
   throughDate: string,
+  adjustments: readonly AccountAdjustment[] = [],
 ) {
   const todayKey = normalizeDateKey(today);
   const throughKey = normalizeDateKey(throughDate);
-  const due: ReceivableDueItem[] = invoices
-    .filter((invoice) => invoice.kind === 'sale' && invoice.status !== 'draft' && invoice.status !== 'void')
-    .flatMap((invoice) => invoiceDueItems(invoice, payments, checks, returns))
-    .sort((left, right) => normalizeDateKey(left.dueDate).localeCompare(normalizeDateKey(right.dueDate)));
+  const due = getReceivableDueItems(invoices, payments, checks, returns, adjustments);
 
   return {
     overdue: due.filter((item) => normalizeDateKey(item.dueDate) < todayKey),

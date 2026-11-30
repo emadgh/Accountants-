@@ -9,6 +9,7 @@ import { PartyPicker } from '@/components/forms/party-picker';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input, Textarea } from '@/components/ui/input';
+import { FormattedInput } from '@/components/ui/formatted-input';
 import { JalaliDatePicker } from '@/components/ui/jalali-date-picker';
 import { projectPurchaseInvoiceAllocation, projectPurchaseReturnAllocation } from '@/lib/accounting';
 import { projectFinancialSummary } from '@/lib/domain/project-summary';
@@ -19,7 +20,7 @@ import { useAccountingStore } from '@/lib/store';
 import type { MoneyTransaction, Project, ProjectStatus } from '@/lib/types';
 import { invoiceTotal, money, todayFa, uid } from '@/lib/utils';
 import { ArrowUpFromLine, BriefcaseBusiness, FilePlus2, FileText, Plus, Search, ShoppingCart, Wallet } from 'lucide-react';
-import { useSearchParams } from 'next/navigation';
+import { useUrlValue } from '@/hooks/use-url-value';
 import { useMemo, useRef, useState } from 'react';
 
 const statusLabels: Record<ProjectStatus, string> = {
@@ -31,16 +32,14 @@ export function ProjectsView() {
   const store = useAccountingStore(useShallow((state) => ({ accounts: state.accounts, addAttachment: state.addAttachment, addMoneyTransaction: state.addMoneyTransaction, attachments: state.attachments, checks: state.checks, customers: state.customers, invoices: state.invoices, moneyTransactions: state.moneyTransactions, payments: state.payments, products: state.products, projects: state.projects, quotes: state.quotes, returns: state.returns, settings: state.settings, stockMovements: state.stockMovements, upsertProject: state.upsertProject })));
   const navigation = useAccountingNavigation();
   const fileInput = useRef<HTMLInputElement>(null);
-  const [query, setQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | ProjectStatus>('all');
+  const [query, setQuery] = useUrlValue<string>('q', '');
+  const [statusFilter, setStatusFilter] = useUrlValue<'all' | ProjectStatus>('status', 'all', (value) => Object.prototype.hasOwnProperty.call(statusLabels, value) ? value as ProjectStatus : 'all');
   const [creating, setCreating] = useState(false);
-  const projectSearch = useSearchParams();
-  const selectedId = projectSearch.get('projectId');
-  const setSelectedId = (id: string) => { const params = new URLSearchParams(window.location.search); params.set('projectId', id); window.history.replaceState(null, '', `/projects?${params}`); };
+  const [selectedId, setSelectedId] = useUrlValue<string>('projectId', '');
   const [title, setTitle] = useState('');
   const [customerId, setCustomerId] = useState('');
   const [dueDate, setDueDate] = useState('');
-  const [agreedAmount, setAgreedAmount] = useState('');
+  const [agreedAmount, setAgreedAmount] = useState<number | null>(null);
   const [notes, setNotes] = useState('');
   const [costAmount, setCostAmount] = useState('');
   const [costDescription, setCostDescription] = useState('');
@@ -53,18 +52,18 @@ export function ProjectsView() {
   const [projectError, setProjectError] = useState('');
   const [costError, setCostError] = useState('');
   const projects = useMemo(() => store.projects.filter((project) => (statusFilter === 'all' || project.status === statusFilter) && `${project.title} ${store.customers.find((customer) => customer.id === project.customerId)?.name || ''}`.toLowerCase().includes(query.toLowerCase())), [store.projects, store.customers, query, statusFilter]);
-  const selected = store.projects.find((project) => project.id === selectedId) || projects[0];
+  const selected = selectedId ? store.projects.find((project) => project.id === selectedId) : projects[0];
 
   const saveProject = () => formSubmission.run(async () => {
     setProjectError('');
     setSaving(true);
     const now = new Date().toISOString();
-    const project: Project = { id: uid('project'), title: title.trim(), customerId, status: 'in-progress', ...(dueDate ? { dueDate } : {}), agreedAmount: Number(agreedAmount || 0), notes: notes.trim(), createdAt: now, updatedAt: now };
+    const project: Project = { id: uid('project'), title: title.trim(), customerId, status: 'in-progress', ...(dueDate ? { dueDate } : {}), agreedAmount: agreedAmount ?? 0, notes: notes.trim(), createdAt: now, updatedAt: now };
     const result = store.upsertProject(project);
     if (!result.ok) { setProjectError(result.message || 'ذخیره پروژه انجام نشد.'); setSaving(false); return; }
     try { await flushAccountingPersistence(); }
     catch (error) { setProjectError(error instanceof Error ? error.message : 'ذخیره پروژه روی سرور انجام نشد. اطلاعات فرم حفظ شد.'); setSaving(false); return; }
-    setSelectedId(project.id); setCreating(false); setTitle(''); setCustomerId(''); setDueDate(''); setAgreedAmount(''); setNotes(''); setSaving(false);
+    setSelectedId(project.id); setCreating(false); setTitle(''); setCustomerId(''); setDueDate(''); setAgreedAmount(null); setNotes(''); setSaving(false);
     notify('پروژه ایجاد شد.', 'success');
   });
 
@@ -112,8 +111,8 @@ export function ProjectsView() {
       {projectError && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700 sm:col-span-2 lg:col-span-3">{projectError}</p>}
       <label className="space-y-1 text-xs font-bold text-slate-600 sm:col-span-2">عنوان پروژه<Input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="مثلاً طراحی بسته‌بندی محصول" /></label>
       <label className="space-y-1 text-xs font-bold text-slate-600">مشتری<PartyPicker value={customerId} onChange={setCustomerId} /></label>
-      <label className="space-y-1 text-xs font-bold text-slate-600">موعد<JalaliDatePicker value={dueDate} onChange={setDueDate} placeholder="بدون موعد" /></label>
-      <label className="space-y-1 text-xs font-bold text-slate-600">مبلغ توافقی<Input type="number" min="0" value={agreedAmount} onChange={(event) => setAgreedAmount(event.target.value)} /></label>
+      <label className="space-y-1 text-xs font-bold text-slate-600">موعد<JalaliDatePicker clearable value={dueDate} onChange={setDueDate} placeholder="بدون موعد" /></label>
+      <label className="space-y-1 text-xs font-bold text-slate-600">مبلغ توافقی<FormattedInput onClear={() => setAgreedAmount(null)} min={0} value={agreedAmount} onValueChange={setAgreedAmount} /></label>
       <label className="space-y-1 text-xs font-bold text-slate-600 sm:col-span-2 lg:col-span-3">یادداشت<Textarea value={notes} onChange={(event) => setNotes(event.target.value)} /></label>
       <div className="flex justify-end gap-2 sm:col-span-2 lg:col-span-3"><Button variant="outline" onClick={() => setCreating(false)}>انصراف</Button><Button disabled={saving} onClick={() => void saveProject()}>ذخیره پروژه</Button></div>
     </CardContent></Card>}

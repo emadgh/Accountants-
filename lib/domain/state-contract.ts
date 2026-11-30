@@ -5,6 +5,7 @@ import type {
   AttachmentMetadata,
   BusinessProfile,
   BusinessSettings,
+  BalanceClosureInput,
   CheckRecord,
   Customer,
   DocumentSequenceKey,
@@ -13,6 +14,7 @@ import type {
   MoneyTransaction,
   OperationResult,
   Payment,
+  PaymentAllocation,
   Product,
   Project,
   Quote,
@@ -54,9 +56,13 @@ export type AccountingState = AccountingData & {
   voidReturn: (id: string, reason: string) => ReturnOperationResult;
   deleteReturn: (id: string) => OperationResult;
   addPayment: (payment: Payment) => OperationResult;
+  linkPaymentToInvoice: (paymentId: string, invoiceId: string) => OperationResult;
+  allocatePayment: (paymentId: string, allocations: PaymentAllocation[]) => OperationResult;
   repairPaymentInvoiceLinks: (links: Array<{ paymentId: string; invoiceId: string }>) => OperationResult & { updated?: number };
   deletePayment: (id: string, reason: string) => OperationResult;
   addAdjustment: (adjustment: AccountAdjustment) => OperationResult;
+  closeInvoiceBalances: (input: BalanceClosureInput) => OperationResult;
+  reverseBalanceClosure: (id: string, reason: string) => OperationResult;
   addStockAdjustment: (input: StockAdjustmentInput) => OperationResult;
   upsertAccount: (account: Account) => OperationResult;
   deleteAccount: (id: string) => OperationResult;

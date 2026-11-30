@@ -39,6 +39,7 @@ export type ViewKey =
   | 'products'
   | 'inventory'
   | 'payments'
+  | 'receivables'
   | 'checks'
   | 'returns'
   | 'accounting'
@@ -115,6 +116,7 @@ export const sidebarGroups: readonly SidebarGroup[] = [
     collapsible: true,
     items: [
       { key: 'payments', label: 'دریافت و پرداخت', icon: CircleDollarSign },
+      { key: 'receivables', label: 'مطالبات و سررسید اقساط', icon: CircleDollarSign },
       { key: 'checks', label: 'چک‌ها و سررسید', icon: WalletCards },
       { key: 'accounting', label: 'حسابداری دوبل', icon: Landmark },
     ],
@@ -152,6 +154,7 @@ export const VIEW_PATHS: Record<ViewKey, string> = {
   products: '/products',
   inventory: '/inventory',
   payments: '/payments',
+  receivables: '/receivables',
   checks: '/checks',
   returns: '/returns',
   accounting: '/accounting',

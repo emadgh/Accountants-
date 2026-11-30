@@ -1,4 +1,9 @@
 'use client';
+import { useUrlValue } from '@/hooks/use-url-value';
+import { RecordAction, RecordRow } from '@/components/ui/record-row';
+import { useRecordId } from '@/hooks/use-record-id';
+import { useSearchParams } from 'next/navigation';
+import { buildViewHref, invoiceViewHref } from '@/components/app-routes';
 import { useShallow } from 'zustand/react/shallow';
 
 import { usePersistedAction } from '@/hooks/use-persisted-action';
@@ -55,6 +60,7 @@ function blankReturn(invoice?: Invoice): ReturnDocument {
 
 export function ReturnsView() {
   const submission = usePersistedAction();
+  const fromInvoiceId = useSearchParams().get('fromInvoiceId');
   const { invoices,
     returns,
     settings,
@@ -63,10 +69,13 @@ export function ReturnsView() {
     voidReturn,
     deleteReturn, } = useAccountingStore(useShallow((state) => ({ invoices: state.invoices, returns: state.returns, settings: state.settings, saveReturnDraft: state.saveReturnDraft, finalizeReturn: state.finalizeReturn, voidReturn: state.voidReturn, deleteReturn: state.deleteReturn })));
 
-  const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState<ReturnDocument>(() => blankReturn());
-  const [selectedReturn, setSelectedReturn] = useState<ReturnDocument | null>(null);
-  const [filter, setFilter] = useState<'all' | 'sale-return' | 'purchase-return'>('all');
+  const fromInvoice = invoices.find((invoice) => invoice.id === fromInvoiceId && invoice.status !== 'draft' && invoice.status !== 'void');
+  const [open, setOpen] = useState(!!fromInvoice);
+  const [draft, setDraft] = useState<ReturnDocument>(() => blankReturn(fromInvoice));
+  const [returnId, selectReturn] = useRecordId();
+  const selectedReturn = returns.find((document) => document.id === returnId);
+  const setSelectedReturn = (document: ReturnDocument | null) => selectReturn(document?.id ?? null);
+  const [filter, setFilter] = useUrlValue<'all' | 'sale-return' | 'purchase-return'>('kind', 'all', (value) => value === 'sale-return' || value === 'purchase-return' ? value : 'all');
 
   const eligibleInvoices = invoices.filter(
     (invoice) => invoice.status !== 'draft' && invoice.status !== 'void'
@@ -83,7 +92,7 @@ export function ReturnsView() {
     : selectedReturn?.totalAmount || 0;
 
   const startNew = () => {
-    const invoice = eligibleInvoices[0];
+    const invoice = fromInvoice ?? eligibleInvoices[0];
     setDraft(blankReturn(invoice));
     setOpen(true);
   };
@@ -179,10 +188,10 @@ export function ReturnsView() {
       <div className="table-wrap"><DataTable className="data-table min-w-[900px]">
         <thead><tr><th>شماره</th><th>نوع</th><th>فاکتور اصلی</th><th>طرف حساب</th><th>تاریخ</th><th>مبلغ</th><th>وضعیت</th><th>عملیات</th></tr></thead>
         <tbody>
-          {visible.map((document) => <tr key={document.id}>
-            <td className="font-black">{document.number}</td>
+          {visible.map((document) => <RecordRow key={document.id} onOpen={() => setSelectedReturn(document)}>
+            <td><RecordAction onOpen={() => setSelectedReturn(document)}>{document.number}</RecordAction></td>
             <td>{document.kind === 'sale-return' ? 'مرجوعی فروش' : 'مرجوعی خرید'}</td>
-            <td>{document.originalInvoiceNumber}</td>
+            <td><RecordAction href={invoiceViewHref(document.originalInvoiceId, document.kind === 'sale-return' ? 'sale' : 'purchase')}>{document.originalInvoiceNumber}</RecordAction></td>
             <td className="font-bold">{document.customerName}</td>
             <td>{formatPersianDate(document.date)}</td>
             <td className="font-black">{money(document.totalAmount)} {settings.currency}</td>
@@ -193,7 +202,7 @@ export function ReturnsView() {
               {document.status === 'draft' && <Button variant="ghost" size="icon" className="text-rose-600" onClick={() => removeDraft(document)} title="حذف پیش‌نویس"><Trash2 className="h-4 w-4" /></Button>}
               {document.status === 'final' && <Button variant="danger" size="sm" onClick={() => voidDocument(document)}><Ban className="h-4 w-4" /> ابطال</Button>}
             </div></td>
-          </tr>)}
+          </RecordRow>)}
           {!visible.length && <tr><td colSpan={8} className="!py-14 text-center text-slate-400">سند مرجوعی ثبت نشده است.</td></tr>}
         </tbody>
       </DataTable></div>
@@ -265,7 +274,7 @@ export function ReturnsView() {
       description={selectedReturn?.status === 'void' ? 'این سند باطل شده است و فقط برای مشاهده نگهداری می‌شود.' : selectedReturn?.status === 'final' ? 'این سند قطعی شده و بر موجودی و مانده طرف حساب اثر گذاشته است.' : 'این سند هنوز پیش‌نویس است.'}
       fields={selectedReturn ? [
         { label: 'نوع', value: selectedReturn.kind === 'sale-return' ? 'مرجوعی فروش' : 'مرجوعی خرید' },
-        { label: 'فاکتور اصلی', value: selectedReturn.originalInvoiceNumber },
+        { label: 'فاکتور اصلی', value: <RecordAction href={invoiceViewHref(selectedReturn.originalInvoiceId, selectedReturn.kind === 'sale-return' ? 'sale' : 'purchase')}>{selectedReturn.originalInvoiceNumber}</RecordAction> },
         { label: 'طرف حساب', value: selectedReturn.customerName },
         { label: 'تاریخ', value: formatPersianDate(selectedReturn.date) },
         { label: 'وضعیت', value: selectedReturn.status === 'final' ? 'قطعی' : selectedReturn.status === 'void' ? 'باطل' : 'پیش‌نویس' },
@@ -279,7 +288,7 @@ export function ReturnsView() {
         <DataTable className="data-table min-w-[420px]">
           <thead><tr><th>شرح</th><th>مقدار</th><th>قیمت واحد</th></tr></thead>
           <tbody>{selectedReturn.items.filter((item) => item.qty > 0).map((item) => <tr key={item.id}>
-            <td className="font-bold">{item.description}</td><td>{money(item.qty)} {item.unit}</td><td>{money(item.unitPrice)} {settings.currency}</td>
+            <td><RecordAction href={item.productId ? buildViewHref('products', { recordId: item.productId }) : undefined}>{item.description}</RecordAction></td><td>{money(item.qty)} {item.unit}</td><td>{money(item.unitPrice)} {settings.currency}</td>
           </tr>)}</tbody>
         </DataTable>
       </div>}

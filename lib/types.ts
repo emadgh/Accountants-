@@ -204,10 +204,16 @@ export interface ReturnDocument {
   auditTrail?: ReturnAuditEntry[];
 }
 
+export interface PaymentAllocation {
+  invoiceId: string;
+  amount: number;
+}
+
 export interface Payment {
   id: string;
   documentNumber: string;
   invoiceId?: string;
+  allocations?: PaymentAllocation[];
   customerId: string;
   direction: PaymentDirection;
   method: PaymentMethod;
@@ -272,6 +278,15 @@ export interface StockAdjustmentInput {
   note: string;
 }
 
+export type BalanceClosureKind = 'small-difference' | 'forgiveness' | 'bad-debt';
+export interface BalanceClosureInput {
+  customerId: string;
+  date: string;
+  kind: BalanceClosureKind;
+  note: string;
+  allocations: PaymentAllocation[];
+}
+
 export interface AccountAdjustment {
   id: string;
   customerId: string;
@@ -279,6 +294,7 @@ export interface AccountAdjustment {
   amount: number;
   note: string;
   createdAt: string;
+  closure?: { invoiceId: string; kind: BalanceClosureKind; reversalOf?: string };
 }
 
 export type LedgerEntryKind =
@@ -291,6 +307,7 @@ export type LedgerEntryKind =
   | 'payment'
   | 'check'
   | 'adjustment'
+  | 'balance-closure'
   | 'void';
 
 export interface CustomerLedgerEntry {
@@ -312,6 +329,9 @@ export interface CustomerLedgerEntry {
   invoiceKind?: InvoiceKind;
   returnId?: string;
   returnKind?: ReturnKind;
+  paymentId?: string;
+  checkId?: string;
+  adjustmentId?: string;
 }
 
 export type AccountType = 'asset' | 'liability' | 'equity' | 'revenue' | 'expense';
@@ -329,7 +349,8 @@ export type SystemAccountKey =
   | 'other-income'
   | 'cogs'
   | 'general-expense'
-  | 'purchase-service-expense';
+  | 'purchase-service-expense'
+  | BalanceClosureKind;
 
 export interface Account {
   id: string;

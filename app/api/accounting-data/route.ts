@@ -230,7 +230,16 @@ export async function POST(request: NextRequest) {
         : validateAccountingData(next, previous || undefined);
       if (!validation.ok) return NextResponse.json({ error: validation.message }, { status: 400 });
       if (previous) {
-        const transition = validateAccountingTransition(previous, next);
+        const paymentLinks = new Map<string, string>();
+        const allocationChanges = new Set<string>();
+        for (const command of commands) {
+          if (command.type !== 'domain.execute') continue;
+          const [paymentId, invoiceId] = command.args;
+          if (typeof paymentId !== 'string') continue;
+          if (command.action === 'linkPaymentToInvoice' && typeof invoiceId === 'string') paymentLinks.set(paymentId, invoiceId);
+          if (command.action === 'allocatePayment') allocationChanges.add(paymentId);
+        }
+        const transition = validateAccountingTransition(previous, next, paymentLinks, allocationChanges);
         if (!transition.ok) return NextResponse.json({ error: transition.message }, { status: 400 });
       }
       if (!previous) await maybeSnapshotBeforeWrite(null);

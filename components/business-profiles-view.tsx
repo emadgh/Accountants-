@@ -1,6 +1,7 @@
 'use client';
 import { useShallow } from 'zustand/react/shallow';
 
+import { useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Building2, Check, Plus, Trash2, Upload } from 'lucide-react';
 import { useAccountingStore } from '@/lib/store';
@@ -24,7 +25,9 @@ export function BusinessProfilesView() {
     upsertBusinessProfile,
     deleteBusinessProfile,
     setDefaultBusinessProfile, } = useAccountingStore(useShallow((state) => ({ settings: state.settings, createBusinessProfile: state.createBusinessProfile, upsertBusinessProfile: state.upsertBusinessProfile, deleteBusinessProfile: state.deleteBusinessProfile, setDefaultBusinessProfile: state.setDefaultBusinessProfile })));
-  const [selectedProfileId, setSelectedProfileId] = useState(settings.defaultBusinessProfileId);
+  const requestedProfileId = useSearchParams().get('profileId');
+  const [selectedProfileId, setSelectedProfileId] = useState(requestedProfileId || settings.defaultBusinessProfileId);
+  useEffect(() => { if (requestedProfileId) setSelectedProfileId(requestedProfileId); }, [requestedProfileId]);
   const [newProfileDraft, setNewProfileDraft] = useState<BusinessProfile | null>(null);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [profileSaveError, setProfileSaveError] = useState<string | null>(null);
@@ -308,8 +311,8 @@ export function BusinessProfilesView() {
           <Field label="کد اقتصادی"><FormattedInput format="economicCode" value={profileDraft.economicCode} onValueChange={(economicCode) => updateProfileDraft({ economicCode })} /></Field>
           <Field label="کد پستی"><FormattedInput format="postalCode" value={profileDraft.postalCode} onValueChange={(postalCode) => updateProfileDraft({ postalCode })} /></Field>
           <Field label="نام بانک"><Input value={profileDraft.bankName} onChange={(e) => updateProfileDraft({ bankName: e.target.value })} /></Field>
-          <Field label="شماره کارت"><FormattedInput format="card" value={profileDraft.cardNumber} onValueChange={(cardNumber) => updateProfileDraft({ cardNumber })} /></Field>
-          <Field label="شماره شبا"><FormattedInput format="iban" value={profileDraft.iban} onValueChange={(iban) => updateProfileDraft({ iban })} /></Field>
+          <Field label="شماره کارت"><FormattedInput format="card" placeholder="0000 0000 0000 0000" value={profileDraft.cardNumber} onValueChange={(cardNumber) => updateProfileDraft({ cardNumber })} /></Field>
+          <Field label="شماره شبا"><FormattedInput format="iban" placeholder="IR 0000 0000 0000 0000 0000 0000" value={profileDraft.iban} onValueChange={(iban) => updateProfileDraft({ iban })} /></Field>
           <Field label="عنوان فاکتور فروش"><Input value={profileDraft.invoiceTitle} onChange={(e) => updateProfileDraft({ invoiceTitle: e.target.value })} /></Field>
           <Field label="آدرس" className="sm:col-span-2"><Textarea value={profileDraft.address} onChange={(e) => updateProfileDraft({ address: e.target.value })} /></Field>
           <Field label="پاورقی فاکتور" className="sm:col-span-2"><Textarea value={profileDraft.footer} onChange={(e) => updateProfileDraft({ footer: e.target.value })} /></Field>

@@ -14,12 +14,15 @@ import {
 } from '../utils';
 
 import type { DomainContext } from './engine';
+import { paymentCapacity } from './payment-capacity';
+import { PAYMENT_EPSILON, paymentAllocations, validPaymentAllocations } from '../payment-allocations';
 import { withInvoiceStatuses } from './shared';
 
-export function paymentsActions({ set, get, uid = randomUid }: DomainContext): Pick<import('./shared').AccountingState, 'addPayment' | 'deletePayment' | 'upsertCheck' | 'deleteCheck' | 'repairPaymentInvoiceLinks'> {
+export function paymentsActions({ set, get, uid = randomUid }: DomainContext): Pick<import('./shared').AccountingState, 'addPayment' | 'deletePayment' | 'upsertCheck' | 'deleteCheck' | 'linkPaymentToInvoice' | 'allocatePayment' | 'repairPaymentInvoiceLinks'> {
   return {
     addPayment: (payment) => {
       const state = get();
+      if (payment.allocations !== undefined) return { ok: false, message: 'تخصیص را پس از ثبت تراکنش انجام دهید.' };
       if (!payment.customerId) return { ok: false, message: 'طرف حساب را انتخاب کنید.' };
       if (!Number.isFinite(payment.amount) || payment.amount <= 0) {
         return { ok: false, message: 'مبلغ تراکنش باید بزرگ‌تر از صفر باشد.' };
@@ -41,7 +44,8 @@ export function paymentsActions({ set, get, uid = randomUid }: DomainContext): P
           linkedInvoice,
           state.payments.filter((item) => item.id !== payment.id),
           state.checks,
-          state.returns
+          state.returns,
+          state.adjustments
         );
         const reservedByOtherPendingChecks = invoiceReservedByPendingChecks(
           linkedInvoice,
@@ -81,7 +85,7 @@ export function paymentsActions({ set, get, uid = randomUid }: DomainContext): P
       }
 
       const payments = [normalized, ...state.payments];
-      const invoices = withInvoiceStatuses(state.invoices, payments, state.checks, state.returns);
+      const invoices = withInvoiceStatuses(state.invoices, payments, state.checks, state.returns, state.adjustments);
       const linkedCheck = normalized.checkId ? state.checks.find((item) => item.id === normalized.checkId) : undefined;
       const shouldPost = normalized.method !== 'check' || linkedCheck?.status === 'cleared';
       const journalEntries = shouldPost
@@ -113,7 +117,7 @@ export function paymentsActions({ set, get, uid = randomUid }: DomainContext): P
       set({
         payments,
         checks,
-        invoices: withInvoiceStatuses(state.invoices, payments, checks, state.returns),
+        invoices: withInvoiceStatuses(state.invoices, payments, checks, state.returns, state.adjustments),
         journalEntries: [...state.journalEntries, ...reversals],
       });
       return { ok: true };
@@ -139,12 +143,20 @@ export function paymentsActions({ set, get, uid = randomUid }: DomainContext): P
             message: 'چک به یک تراکنش متصل است؛ طرف حساب، نوع و مبلغ آن قابل تغییر نیست. وضعیت، سررسید و اطلاعات بانکی قابل ویرایش‌اند.',
           };
         }
+        if (previous.status === 'bounced' && check.status !== 'bounced') {
+          for (const allocation of paymentAllocations(linkedPayment)) {
+            const invoice = state.invoices.find((item) => item.id === allocation.invoiceId);
+            if (invoice && allocation.amount > paymentCapacity(invoice, state, linkedPayment.id).available + PAYMENT_EPSILON) {
+              return { ok: false, message: `ماندهٔ فاکتور ${invoice.number} برای فعال‌کردن دوبارهٔ این چک کافی نیست.` };
+            }
+          }
+        }
       }
 
       const checks = previous
         ? state.checks.map((item) => (item.id === check.id ? check : item))
         : [check, ...state.checks];
-      const invoices = withInvoiceStatuses(state.invoices, state.payments, checks, state.returns);
+      const invoices = withInvoiceStatuses(state.invoices, state.payments, checks, state.returns, state.adjustments);
       let journalEntries = state.journalEntries;
       if (linkedPayment) {
         const wasEffective = previous?.status === 'cleared';
@@ -175,7 +187,66 @@ export function paymentsActions({ set, get, uid = randomUid }: DomainContext): P
         return { ok: false, message: 'این چک به تراکنش متصل است و قابل حذف نیست. ابتدا تراکنش مرتبط را حذف کنید.' };
       }
       const checks = state.checks.filter((check) => check.id !== id);
-      set({ checks, invoices: withInvoiceStatuses(state.invoices, state.payments, checks, state.returns) });
+      set({ checks, invoices: withInvoiceStatuses(state.invoices, state.payments, checks, state.returns, state.adjustments) });
+      return { ok: true };
+    },
+
+    linkPaymentToInvoice: (paymentId, invoiceId) => {
+      const state = get();
+      const payment = state.payments.find((item) => item.id === paymentId);
+      if (!payment) return { ok: false, message: 'تراکنش پیدا نشد.' };
+      if (payment.allocations !== undefined || payment.invoiceId) return { ok: false, message: 'برای تغییر فاکتورهای این تراکنش از تخصیص استفاده کنید.' };
+      const invoice = state.invoices.find((item) => item.id === invoiceId);
+      if (!invoice || invoice.customerId !== payment.customerId || expectedPaymentDirection(invoice) !== payment.direction) {
+        return { ok: false, message: 'طرف‌حساب یا نوع فاکتور با این تراکنش سازگار نیست.' };
+      }
+      if (invoice.status === 'draft' || invoice.status === 'void') {
+        return { ok: false, message: 'فقط فاکتور ثبت‌شده و معتبر قابل انتخاب است.' };
+      }
+      if (payment.method === 'check') {
+        const check = state.checks.find((item) => item.id === payment.checkId);
+        if (!check || check.status === 'bounced') return { ok: false, message: 'چک برگشتی یا نامعتبر قابل اتصال به فاکتور نیست.' };
+      }
+      if (!Number.isFinite(payment.amount) || payment.amount <= 0 || payment.amount > paymentCapacity(invoice, state).available + 0.0001) {
+        return { ok: false, message: 'ماندهٔ قابل تسویهٔ فاکتور برای مبلغ این تراکنش کافی نیست.' };
+      }
+
+      const payments = state.payments.map((item) => item.id === payment.id ? { ...item, invoiceId } : item);
+      const [updatedInvoice] = withInvoiceStatuses([invoice], payments, state.checks, state.returns, state.adjustments);
+      const invoices = state.invoices.map((item) => item.id === invoice.id ? updatedInvoice : item);
+      set({ payments, invoices });
+      return { ok: true };
+    },
+
+    allocatePayment: (paymentId, allocations) => {
+      const state = get();
+      const payment = state.payments.find((item) => item.id === paymentId);
+      if (!payment) return { ok: false, message: 'تراکنش پیدا نشد.' };
+      if (!validPaymentAllocations(allocations, payment.amount)) {
+        return { ok: false, message: 'سهم‌ها باید مثبت، برای فاکتورهای یکتا و در مجموع حداکثر برابر مبلغ تراکنش باشند.' };
+      }
+      if (allocations.length && payment.method === 'check') {
+        const check = state.checks.find((item) => item.id === payment.checkId);
+        if (!check || check.status === 'bounced') return { ok: false, message: 'چک برگشتی یا نامعتبر قابل تخصیص نیست.' };
+      }
+      const affected = new Set(paymentAllocations(payment).map(({ invoiceId }) => invoiceId));
+      for (const allocation of allocations) {
+        const invoice = state.invoices.find((item) => item.id === allocation.invoiceId);
+        if (!invoice || invoice.customerId !== payment.customerId || expectedPaymentDirection(invoice) !== payment.direction
+          || invoice.status === 'draft' || invoice.status === 'void') {
+          return { ok: false, message: 'طرف‌حساب، نوع یا وضعیت یکی از فاکتورهای انتخاب‌شده معتبر نیست.' };
+        }
+        if (allocation.amount > paymentCapacity(invoice, state, payment.id).available + PAYMENT_EPSILON) {
+          return { ok: false, message: `سهم واردشده برای فاکتور ${invoice.number} از ماندهٔ قابل تسویه بیشتر است.` };
+        }
+        affected.add(invoice.id);
+      }
+      const updated = { ...payment, invoiceId: undefined, allocations: allocations.map(({ invoiceId, amount }) => ({ invoiceId, amount })) };
+      const payments = state.payments.map((item) => item.id === payment.id ? updated : item);
+      const invoices = state.invoices.map((invoice) => affected.has(invoice.id)
+        ? withInvoiceStatuses([invoice], payments, state.checks, state.returns, state.adjustments)[0]
+        : invoice);
+      set({ payments, invoices });
       return { ok: true };
     },
 
@@ -192,13 +263,13 @@ export function paymentsActions({ set, get, uid = randomUid }: DomainContext): P
       let updated = 0;
       const payments = state.payments.map((payment) => {
         const invoiceId = requested.get(payment.id);
-        if (!invoiceId || payment.invoiceId) return payment;
+        if (!invoiceId || payment.allocations !== undefined || payment.invoiceId) return payment;
         const invoice = invoiceById.get(invoiceId);
         if (!invoice || invoice.customerId !== payment.customerId || invoice.status === 'draft' || invoice.status === 'void' || expectedPaymentDirection(invoice) !== payment.direction) return payment;
         updated++;
         return { ...payment, invoiceId };
       });
-      if (updated) set({ payments, invoices: withInvoiceStatuses(state.invoices, payments, state.checks, state.returns) });
+      if (updated) set({ payments, invoices: withInvoiceStatuses(state.invoices, payments, state.checks, state.returns, state.adjustments) });
       return { ok: true, updated };
     },
 

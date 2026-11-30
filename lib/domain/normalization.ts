@@ -190,7 +190,7 @@ export function normalizeAccountingData(data: AccountingData): AccountingData {
   const base: AccountingData = {
     customers,
     products,
-    invoices: withInvoiceStatuses(invoices, payments, checks, returns),
+    invoices: withInvoiceStatuses(invoices, payments, checks, returns, adjustments),
     returns,
     payments,
     checks,

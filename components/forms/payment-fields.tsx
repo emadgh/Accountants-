@@ -10,7 +10,7 @@ import { money } from '@/lib/utils';
 
 export function PaymentFields({ value, onChange, data, currency, disabled = false }: {
   value: Payment; onChange: (payment: Payment) => void;
-  data: Pick<AccountingData, 'invoices' | 'payments' | 'checks' | 'returns'>;
+  data: Pick<AccountingData, 'invoices' | 'payments' | 'checks' | 'returns' | 'adjustments'>;
   currency: string; disabled?: boolean;
 }) {
   const invoice = data.invoices.find((item) => item.id === value.invoiceId);

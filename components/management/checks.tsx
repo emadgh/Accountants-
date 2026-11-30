@@ -1,4 +1,8 @@
 'use client';
+import { useUrlValue } from '@/hooks/use-url-value';
+import { CustomerOptions } from '@/components/ui/customer-options';
+import { RecordAction, RecordRow } from '@/components/ui/record-row';
+import { buildViewHref } from '@/components/app-routes';
 import { AccountingRecoveryNotice } from '@/components/accounting-recovery-notice';
 import { useAsyncSubmission } from '@/hooks/use-persisted-action';
 import { useShallow } from 'zustand/react/shallow';
@@ -35,7 +39,7 @@ export function ChecksView({ initialCheckId }: { initialCheckId?: string | null 
   const [open, setOpen] = useState(false);
   const [formError, setFormError] = useState('');
   const [selectedCheck, setSelectedCheck] = useState<CheckRecord | null>(null);
-  const [filter, setFilter] = useState('all');
+  const [filter, setFilter] = useUrlValue<string>('status', 'all', (value) => ['pending', 'cleared', 'bounced'].includes(value) ? value : 'all');
   const [form, setForm] = useState<CheckRecord>({ id: '', documentNumber: '', direction: 'received', customerId: '', amount: 0, dueDate: todayIso(), number: '', bank: '', owner: '', status: 'pending', notes: '' });
 
   useEffect(() => {
@@ -43,7 +47,6 @@ export function ChecksView({ initialCheckId }: { initialCheckId?: string | null 
     const check = checks.find((item) => item.id === initialCheckId);
     if (check) {
       setSelectedCheck(check);
-      setFilter(check.status);
     }
     // Apply this only when a report deep-link is selected, not after local check updates.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -57,6 +60,7 @@ export function ChecksView({ initialCheckId }: { initialCheckId?: string | null 
   const list = checks.filter((check) => filter === 'all' || check.status === filter);
   const customerName = (id: string) => customers.find((customer) => customer.id === id)?.name || '—';
   const linkedPayment = payments.find((payment) => payment.checkId === form.id);
+  const detailPayment = selectedCheck && payments.find((payment) => payment.checkId === selectedCheck.id);
 
   const save = () => submission.run(async () => {
     const previous = checks.find((item) => item.id === form.id);
@@ -99,14 +103,14 @@ export function ChecksView({ initialCheckId }: { initialCheckId?: string | null 
         <tbody>
           {list.map((check) => {
             const linked = payments.find((payment) => payment.checkId === check.id);
-            return <tr key={check.id}>
-              <td className="font-black">{check.documentNumber}</td>
+            return <RecordRow key={check.id} onOpen={() => setSelectedCheck(check)}>
+              <td><RecordAction onOpen={() => setSelectedCheck(check)}>{check.documentNumber}</RecordAction></td>
               <td>{check.direction === 'received' ? <span className="font-bold text-emerald-700">دریافتی</span> : <span className="font-bold text-rose-700">پرداختی</span>}</td>
               <td className="font-bold">{customerName(check.customerId)}</td><td>{check.number}</td><td>{check.bank}</td>
               <td className="font-black">{money(check.amount)} {settings.currency}</td><td>{check.dueDate ? formatPersianDate(check.dueDate) : '—'}</td><td><CheckStatus status={check.status} /></td>
-              <td>{linked ? <Badge className="bg-sky-50 text-sky-700">متصل به تراکنش</Badge> : <span className="text-slate-400">آزاد</span>}</td>
+              <td>{linked ? <RecordAction href={buildViewHref('payments', { recordId: linked.id })}>سند {linked.documentNumber}</RecordAction> : <span className="text-slate-400">آزاد</span>}</td>
               <td><div className="flex gap-1"><Button variant="ghost" size="icon" onClick={() => setSelectedCheck(check)} title="نمایش جزئیات" aria-label={'نمایش جزئیات چک ' + check.number}><Eye className="h-4 w-4" /></Button><Button variant="ghost" size="icon" onClick={() => start(check)} title="ویرایش"><Edit3 className="h-4 w-4" /></Button><Button variant="ghost" size="icon" className="text-rose-600" onClick={() => remove(check.id)} title="حذف"><Trash2 className="h-4 w-4" /></Button></div></td>
-            </tr>;
+            </RecordRow>;
           })}
           {!list.length && <EmptyRow cols={10} text="چکی در این وضعیت وجود ندارد." />}
         </tbody>
@@ -119,7 +123,7 @@ export function ChecksView({ initialCheckId }: { initialCheckId?: string | null 
         <div className="grid gap-3 sm:grid-cols-2">
           {formError && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700 sm:col-span-2">{formError}</p>}
           <Field label="نوع"><select disabled={!!linkedPayment} className="h-10 w-full rounded-xl border border-slate-200 px-3 disabled:bg-slate-100" value={form.direction} onChange={(e) => setForm({ ...form, direction: e.target.value as CheckRecord['direction'] })}><option value="received">دریافتی</option><option value="issued">پرداختی</option></select></Field>
-          <Field label="طرف حساب"><select disabled={!!linkedPayment} className="h-10 w-full rounded-xl border border-slate-200 px-3 disabled:bg-slate-100" value={form.customerId} onChange={(e) => setForm({ ...form, customerId: e.target.value })}><option value="">انتخاب...</option>{customers.filter((customer) => customer.status !== 'archived' || customer.id === form.customerId).map((customer) => <option key={customer.id} value={customer.id}>{customer.name}</option>)}</select></Field>
+          <Field label="طرف حساب"><select disabled={!!linkedPayment} className="h-10 w-full rounded-xl border border-slate-200 px-3 disabled:bg-slate-100" value={form.customerId} onChange={(e) => setForm({ ...form, customerId: e.target.value })}><option value="">انتخاب...</option><CustomerOptions customers={customers.filter((customer) => customer.status !== 'archived' || customer.id === form.customerId)} /></select></Field>
           <Field label="شماره چک"><Input value={form.number} onChange={(e) => setForm({ ...form, number: e.target.value })} /></Field>
           <Field label="بانک"><Input value={form.bank} onChange={(e) => setForm({ ...form, bank: e.target.value })} /></Field>
           <Field label="صاحب چک"><Input value={form.owner} onChange={(e) => setForm({ ...form, owner: e.target.value })} /></Field>
@@ -139,13 +143,13 @@ export function ChecksView({ initialCheckId }: { initialCheckId?: string | null 
       fields={selectedCheck ? [
         { label: 'شماره سند', value: selectedCheck.documentNumber },
         { label: 'نوع', value: selectedCheck.direction === 'received' ? 'دریافتی' : 'پرداختی' },
-        { label: 'طرف حساب', value: customerName(selectedCheck.customerId) },
+        { label: 'طرف حساب', value: <RecordAction href={buildViewHref('ledger', { customerId: selectedCheck.customerId })}>{customerName(selectedCheck.customerId)}</RecordAction> },
         { label: 'بانک', value: selectedCheck.bank },
         { label: 'صاحب چک', value: selectedCheck.owner },
         { label: 'مبلغ', value: money(selectedCheck.amount) + ' ' + settings.currency },
         { label: 'سررسید', value: selectedCheck.dueDate ? formatPersianDate(selectedCheck.dueDate) : '—' },
         { label: 'وضعیت', value: selectedCheck.status === 'cleared' ? 'وصول / پاس‌شده' : selectedCheck.status === 'bounced' ? 'برگشتی' : 'در انتظار' },
-        { label: 'اتصال', value: payments.some((payment) => payment.checkId === selectedCheck.id) ? 'متصل به تراکنش' : 'آزاد' },
+        { label: 'اتصال', value: detailPayment ? <RecordAction href={buildViewHref('payments', { recordId: detailPayment.id })}>{detailPayment.documentNumber}</RecordAction> : 'آزاد' },
       ] : []}
       onEdit={selectedCheck ? () => { const check = selectedCheck; setSelectedCheck(null); start(check); } : undefined}
     />

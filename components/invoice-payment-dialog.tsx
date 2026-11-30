@@ -43,17 +43,18 @@ export function InvoicePaymentDialog({
   const payments = useAccountingStore((state) => state.payments);
   const checks = useAccountingStore((state) => state.checks);
   const returns = useAccountingStore((state) => state.returns);
+  const adjustments = useAccountingStore((state) => state.adjustments);
   const customers = useAccountingStore((state) => state.customers);
   const settings = useAccountingStore((state) => state.settings);
   const addPayment = useAccountingStore((state) => state.addPayment);
   const remaining = useMemo(
-    () => invoice ? invoiceOutstandingAmount(invoice, payments, checks, returns) : 0,
-    [invoice, payments, checks, returns]
+    () => invoice ? invoiceOutstandingAmount(invoice, payments, checks, returns, adjustments) : 0,
+    [invoice, payments, checks, returns, adjustments]
   );
   const [form, setForm] = useState<Payment | null>(null);
   const submission = usePersistedAction();
   const { busy, error: submitError, setError: setSubmitError } = submission;
-  const capacity = invoice ? paymentCapacity(invoice, { payments, checks, returns }) : { outstanding: 0, reserved: 0, available: 0 };
+  const capacity = invoice ? paymentCapacity(invoice, { payments, checks, returns, adjustments }) : { outstanding: 0, reserved: 0, available: 0 };
   const { available } = capacity;
 
   useEffect(() => {
@@ -100,7 +101,7 @@ export function InvoicePaymentDialog({
             {customers.filter((customer) => customer.status !== 'archived').map((customer) => <option key={customer.id} value={customer.id}>{customer.code} — {customer.name}</option>)}
           </select>
         </label>}
-        <PaymentFields value={form} onChange={setForm} data={{ invoices: invoice ? [invoice] : [], payments, checks, returns }} currency={settings.currency} disabled={busy} />
+        <PaymentFields value={form} onChange={setForm} data={{ invoices: invoice ? [invoice] : [], payments, checks, returns, adjustments }} currency={settings.currency} disabled={busy} />
         {submitError && <div className="text-xs text-rose-600 sm:col-span-2" role="alert">{submitError}</div>}
         <div className="flex justify-end gap-2 sm:col-span-2">
           <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>انصراف</Button>
