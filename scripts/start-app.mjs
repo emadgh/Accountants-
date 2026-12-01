@@ -7,19 +7,21 @@ import { fileURLToPath } from 'node:url';
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 let port = process.env.APP_PORT || '3000';
 let lan = process.env.ALLOW_LAN === '1';
+let book;
 
 try {
   const args = process.argv.slice(2);
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (arg === '--help' || arg === '-h') {
-      console.log(`Usage: start.bat [--port 3000] [--lan | --no-lan]
+      console.log(`Usage: accountants-start.bat [--port 3000] [--lan | --no-lan] [--book NAME]
 
   --port, -p   Port number from 1 to 65535 (default: 3000).
   --lan        Allow access from other devices on the local network.
   --no-lan     Allow access only on this computer (default).
+  --book NAME  Use a separate data folder, login and attachments for this book.
 
-Defaults can be edited at the top of start.bat.
+Defaults can be edited at the top of accountants-start.bat.
 Runs the development server, like npm run dev. Press Ctrl+C to stop.`);
       process.exit(0);
     }
@@ -32,6 +34,10 @@ Runs the development server, like npm run dev. Press Ctrl+C to stop.`);
       lan = true;
     } else if (arg === '--no-lan') {
       lan = false;
+    } else if (arg === '--book') {
+      book = args[++index] || '';
+    } else if (arg.startsWith('--book=')) {
+      book = arg.slice('--book='.length);
     } else {
       throw new Error('Unknown option: ' + arg + '. Use --help for usage.');
     }
@@ -39,6 +45,13 @@ Runs the development server, like npm run dev. Press Ctrl+C to stop.`);
 
   if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
     throw new Error('Port must be a whole number from 1 to 65535.');
+  }
+  if (book !== undefined) {
+    if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(book)) throw new Error('Book name must use 1–40 lowercase letters, digits or hyphens and start with a letter or digit.');
+    process.env.ACCOUNTING_BOOK = book;
+    process.env.ACCOUNTING_DATA_DIR = join(root, 'data', 'books', 'book-' + book);
+    process.env.NEXT_DIST_DIR = 'build/book-' + book;
+    console.log('Accounting book: ' + book);
   }
   port = String(Number(port));
   const [major, minor] = process.versions.node.split('.').map(Number);

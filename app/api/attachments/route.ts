@@ -3,6 +3,7 @@ import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
+import { commandReceiptStatement } from '@/lib/persistence/command-audit';
 import sharp from 'sharp';
 import type { AttachmentMetadata } from '@/lib/types';
 import { authenticateRequest, isSameOriginRequest } from '@/lib/persistence/server-auth';
@@ -126,8 +127,8 @@ export async function POST(request: NextRequest) {
     const revision = lockedRevision + 1;
     db.prepare("INSERT INTO app_meta(key, value) VALUES ('accounting-state-revision', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(revision));
     const response = { attachment, revision };
-    db.prepare('INSERT INTO accounting_commands(command_id, user_id, revision, response_json, created_at) VALUES (?, ?, ?, ?, ?)')
-      .run(commandId, user.id, revision, JSON.stringify(response), new Date().toISOString());
+    const receipt = commandReceiptStatement(commandId, user.id, revision, response, [{ name: 'attachments.upsert', recordId: id }]);
+    db.prepare(receipt.sql).run(...receipt.bind!);
     db.exec('COMMIT;');
     return NextResponse.json(response);
   } catch (error) {

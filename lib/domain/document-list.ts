@@ -4,18 +4,22 @@ import { invoiceTotal, normalizeDateKey, settledForInvoice } from '../utils';
 import { recordsByField } from './indexes';
 import { paymentCapacity } from './payment-capacity';
 import { paymentsByInvoice } from '../payment-allocations';
+import { projectInvoicePortion, projectLineOwners } from './project-invoice-lines';
 
 export interface DocumentFilters { q: string; status: string; from: string; to: string; customerId: string; projectId: string; balance: string }
-export function documentList(data: Pick<AccountingData, 'invoices' | 'payments' | 'checks' | 'returns'> & Partial<Pick<AccountingData, 'adjustments'>>, kind: InvoiceKind, filters: DocumentFilters, today: string) {
+export function documentList(data: Pick<AccountingData, 'invoices' | 'payments' | 'checks' | 'returns'> & Partial<Pick<AccountingData, 'adjustments' | 'projects'>>, kind: InvoiceKind, filters: DocumentFilters, today: string) {
   const returned = new Map<string, number>();
   for (const item of data.returns) if (item.status === 'final') returned.set(item.originalInvoiceId, (returned.get(item.originalInvoiceId) || 0) + item.totalAmount);
+  const projectOwners = filters.projectId && kind === 'sale' ? projectLineOwners(data.projects ?? []) : null;
   return data.invoices.filter((invoice) => invoice.kind === kind)
     .filter((invoice) => `${invoice.number} ${invoice.customerName}`.toLocaleLowerCase().includes(filters.q.toLocaleLowerCase()))
     .filter((invoice) => filters.status === 'all' || invoice.status === filters.status)
     .filter((invoice) => !filters.from || normalizeDateKey(invoice.date) >= normalizeDateKey(filters.from))
     .filter((invoice) => !filters.to || normalizeDateKey(invoice.date) <= normalizeDateKey(filters.to))
     .filter((invoice) => !filters.customerId || invoice.customerId === filters.customerId)
-    .filter((invoice) => !filters.projectId || invoice.projectId === filters.projectId)
+    .filter((invoice) => !filters.projectId || (projectOwners
+      ? projectInvoicePortion(invoice, filters.projectId, projectOwners.get(invoice.id)).lines.length > 0
+      : invoice.projectId === filters.projectId))
     .map((invoice) => {
       const total = invoiceTotal(invoice); const returnedAmount = returned.get(invoice.id) || 0;
       const linked = { payments: [...(paymentsByInvoice(data.payments).get(invoice.id) || [])], returns: [...(recordsByField(data.returns, 'originalInvoiceId').get(invoice.id) || [])], checks: data.checks, adjustments: data.adjustments };

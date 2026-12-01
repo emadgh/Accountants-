@@ -1,13 +1,16 @@
 'use client';
+import { AppNavbarContent } from '@/components/app-navbar';
 import { InvoicePaymentDialog } from '@/components/invoice-payment-dialog';
 import { InvoicePaymentHistoryButton } from '@/components/invoice-payment-history';
 import { Button } from '@/components/ui/button';
-import { Card, CardHeader } from '@/components/ui/card';
+import { Card } from '@/components/ui/card';
+import { FilterSelect } from '@/components/ui/table-toolbar';
 import { EMPTY_LIST_FILTERS, FilterBar, type ListFilters } from '@/components/ui/filter-bar';
 import { RecordTable, type RecordColumn, type RecordSort } from '@/components/ui/record-table';
 import { RecordAction } from '@/components/ui/record-row';
 import tint from '@/components/ui/tinted-table.module.css';
 import { replaceUrlQuery } from '@/hooks/use-url-value';
+import { readRecordSortQuery, replaceRecordSortQuery } from '@/hooks/use-record-table-sort';
 import { buildViewHref, invoiceViewHref, withInvoiceReturn } from '@/components/app-routes';
 import { documentList } from '@/lib/domain/document-list';
 import { confirmDialog, notify } from '@/lib/feedback';
@@ -18,9 +21,9 @@ import type { Invoice, InvoiceKind } from '@/lib/types';
 import { cn, money, normalizeDateKey } from '@/lib/utils';
 import { CircleDollarSign, Edit3, Eye, Plus, Trash2 } from 'lucide-react';
 import { usePathname, useSearchParams } from 'next/navigation';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { InvoiceStatus, PageHead, ReturnProgressBadge } from './shared';
+import { InvoiceStatus, ReturnProgressBadge } from './shared';
 
 const defaultSort: RecordSort = { column: 'date', descending: true };
 const statuses = [
@@ -38,7 +41,7 @@ const saleTones = {
   void: tint.rose,
 } satisfies Record<Invoice['status'], string>;
 
-export function InvoiceListView({ kind, onView, onEdit, onNew }: { kind: InvoiceKind; onView: (id: string) => void; onEdit: (id: string) => void; onNew: () => void }) {
+export function InvoiceListView({ kind, onView, onEdit, onNew, choices }: { kind: InvoiceKind; onView: (id: string) => void; onEdit: (id: string) => void; onNew: () => void; choices?: ReactNode }) {
   const data = useAccountingStore(useShallow((state) => ({ invoices: state.invoices, customers: state.customers, projects: state.projects, returns: state.returns, payments: state.payments, checks: state.checks, adjustments: state.adjustments, settings: state.settings })));
   const deleteInvoice = useAccountingStore((state) => state.deleteInvoice);
   const reserveDocumentNumber = useAccountingStore((state) => state.reserveDocumentNumber);
@@ -67,49 +70,44 @@ export function InvoiceListView({ kind, onView, onEdit, onNew }: { kind: Invoice
     { id: 'remaining', title: 'مانده', sortValue: (row) => row.outstanding, cell: (row) => <div className={row.outstanding > 0 ? 'text-rose-600' : 'text-emerald-700'}><span className={amountClass}>{money(row.outstanding)}</span>{row.reserved > 0 && <span className="block text-xs text-amber-800">رزرو چک: {money(row.reserved)}</span>}</div> },
   ];
   const sortableColumns = columns.filter((column) => column.sortValue);
-  const sortColumn = search.get('sort');
-  const sortDirection = search.get('direction');
-  const sort = sortableColumns.some(({ id }) => id === sortColumn) && sortColumn && (sortDirection === 'asc' || sortDirection === 'desc')
-    ? { column: sortColumn, descending: sortDirection === 'desc' }
-    : defaultSort;
-  const setSort = ({ column, descending }: RecordSort) => replaceUrlQuery((params) => {
-    params.delete('page');
-    params.set('sort', column);
-    params.set('direction', descending ? 'desc' : 'asc');
-  });
   const page = Number(search.get('page') || '1');
   const pageIndex = Number.isSafeInteger(page) && page > 0 ? page - 1 : 0;
   const setPageIndex = (index: number) => replaceUrlQuery((params) => {
     if (index === 0) params.delete('page');
     else params.set('page', String(index + 1));
   });
-  const dateSort = sort.column === 'date' || sort.column === 'due';
-  const directionLabels = dateSort ? ['قدیمی‌ترین اول', 'جدیدترین اول']
-    : sort.column === 'customer' ? ['الف تا ی', 'ی تا الف']
-    : sort.column === 'status' ? ['پیش‌نویس تا باطل', 'باطل تا پیش‌نویس']
-    : ['کمترین اول', 'بیشترین اول'];
-  return <div className="flex flex-col gap-5"><PageHead title={kind === 'sale' ? 'فاکتورهای فروش' : 'فاکتورهای خرید'} subtitle="اسناد، سررسیدها و تسویه" action={<Button onClick={onNew}><Plus />فاکتور جدید</Button>} />
-    <Card><CardHeader><FilterBar value={filters} onChange={setFilters} customers={data.customers} projects={data.projects} statuses={statuses}>
-      <select aria-label="مانده" className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm" value={filters.balance} onChange={(event) => setFilters({ balance: event.target.value })}><option value="all">همه مانده‌ها</option><option value="open">مانده‌دار</option><option value="settled">تسویه‌شده</option><option value="overdue">سررسید گذشته</option></select>
+  return <div className="flex flex-col gap-5"><AppNavbarContent title={kind === 'sale' ? 'فاکتورهای فروش' : 'فاکتورهای خرید'} subtitle="اسناد، سررسیدها و تسویه" actions={<Button onClick={onNew}><Plus />فاکتور جدید</Button>} />
+    <Card>
+    <RecordTable tableId={`invoices-${kind}`} rows={rows} columns={columns} sort={readRecordSortQuery(search)} defaultSort={defaultSort}
+      onSortChange={replaceRecordSortQuery} pageIndex={pageIndex} onPageChange={setPageIndex} rowId={(row) => row.invoice.id}
+      renderToolbar={(appliedSort, setSort) => {
+        const sort = appliedSort ?? defaultSort;
+        const dateSort = sort.column === 'date' || sort.column === 'due';
+        const directionLabels = dateSort ? ['قدیمی‌ترین اول', 'جدیدترین اول']
+          : sort.column === 'customer' ? ['الف تا ی', 'ی تا الف']
+          : sort.column === 'status' ? ['پیش‌نویس تا باطل', 'باطل تا پیش‌نویس']
+          : ['کمترین اول', 'بیشترین اول'];
+        return <FilterBar choices={choices} value={filters} onChange={setFilters} customers={data.customers} projects={data.projects} statuses={statuses}>
+      <FilterSelect aria-label="مانده" value={filters.balance} onChange={(event) => setFilters({ balance: event.target.value })}><option value="all">همه مانده‌ها</option><option value="open">مانده‌دار</option><option value="settled">تسویه‌شده</option><option value="overdue">سررسید گذشته</option></FilterSelect>
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex items-center gap-2 text-sm">
           مرتب‌سازی بر اساس
-          <select className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm" value={sort.column} onChange={(event) => setSort({ column: event.target.value, descending: event.target.value === 'date' })}>
+          <FilterSelect value={sort.column} onChange={(event) => setSort({ column: event.target.value, descending: event.target.value === 'date' })}>
             {sortableColumns.map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
-          </select>
+          </FilterSelect>
         </label>
-        <select aria-label="جهت مرتب‌سازی" className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm" value={sort.descending ? 'desc' : 'asc'} onChange={(event) => setSort({ ...sort, descending: event.target.value === 'desc' })}>
+        <FilterSelect aria-label="جهت مرتب‌سازی" value={sort.descending ? 'desc' : 'asc'} onChange={(event) => setSort({ ...sort, descending: event.target.value === 'desc' })}>
           <option value="asc">{directionLabels[0]}</option>
           <option value="desc">{directionLabels[1]}</option>
-        </select>
+        </FilterSelect>
       </div>
-    </FilterBar></CardHeader>
-    <RecordTable rows={rows} columns={columns} sort={sort} onSortChange={setSort} pageIndex={pageIndex} onPageChange={setPageIndex} rowId={(row) => row.invoice.id}
+    </FilterBar>;
+      }}
       rowClassName={salesTable ? (row) => cn(tint.row, row.overdue ? tint.orange : saleTones[row.invoice.status]) : undefined}
-      onOpenRow={(row) => onView(row.invoice.id)} actions={(row) => <div className="flex flex-wrap items-center gap-1">
+      onOpenRow={(row) => onView(row.invoice.id)} actions={(row) => <>
       <Button variant="ghost" size="icon" onClick={() => onView(row.invoice.id)} aria-label="نمایش فاکتور"><Eye /></Button>
       {!['settled', 'void'].includes(row.invoice.status) && <Button variant="ghost" size="icon" onClick={() => onEdit(row.invoice.id)} aria-label="ویرایش فاکتور"><Edit3 /></Button>}
       {row.posted && row.available > 0 && <Button variant="outline" size="sm" onClick={() => setPaymentAction({ invoiceId: row.invoice.id, documentNumber: reserveDocumentNumber(kind === 'sale' ? 'receipt' : 'payment') })}><CircleDollarSign />{kind === 'sale' ? 'دریافت' : 'پرداخت'}</Button>}
       {row.invoice.status === 'draft' && <Button variant="ghost" size="icon" aria-label="حذف پیش‌نویس" onClick={async () => { if (!await confirmDialog('پیش‌نویس حذف شود؟', { title: 'حذف پیش‌نویس', danger: true })) return; const result = await persistOperation(() => deleteInvoice(row.invoice.id)); if (!result.ok) notify(result.message || 'حذف انجام نشد.', 'error'); }}><Trash2 /></Button>}
-    </div>} /></Card><InvoicePaymentDialog invoiceId={paymentAction?.invoiceId} documentNumber={paymentAction?.documentNumber} open={!!paymentAction} onOpenChange={(open) => { if (!open) setPaymentAction(null); }} /></div>;
+    </>} /></Card><InvoicePaymentDialog invoiceId={paymentAction?.invoiceId} documentNumber={paymentAction?.documentNumber} open={!!paymentAction} onOpenChange={(open) => { if (!open) setPaymentAction(null); }} /></div>;
 }

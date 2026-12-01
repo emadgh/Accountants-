@@ -10,8 +10,9 @@ import {
 } from './repositories/auth';
 import { getServerDatabase } from './server-database';
 import { requestIsSameOrigin } from './request-security';
+import { accountingBook } from './book-config';
 
-export const AUTH_COOKIE_NAME = 'accountants_session';
+export const AUTH_COOKIE_NAME = accountingBook ? 'accountants_session_' + accountingBook : 'accountants_session';
 export const AUTH_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type AuthPrincipal = Pick<StoredAuthUser, 'id' | 'username' | 'email' | 'displayName' | 'role' | 'permissions'>;

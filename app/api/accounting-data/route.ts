@@ -8,9 +8,11 @@ import { ACCOUNTING_COLLECTIONS, applyAccountingMutations, type AccountingMutati
 import { validateAccountingData, validateAccountingSettingsUpdate, validateAccountingTransition } from '@/lib/accounting-validation';
 import { createEmptyAccountingData } from '@/lib/data';
 import { revisionAdvanceStatement } from '@/lib/persistence/revision';
+import { auditAction, commandReceiptStatement, type AuditAction } from '@/lib/persistence/command-audit';
 import { createFullAccountingSnapshot } from '@/lib/persistence/snapshots';
 import { attachmentFileStore } from '@/lib/persistence/attachment-files';
 import { applyDomainCommand, DomainCommandError, isDomainCommand, type DomainCommand } from '@/lib/domain/commands';
+import { financialPeriodIssue } from '@/lib/domain/financial-period';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -53,6 +55,19 @@ export async function GET(request: NextRequest) {
   if (!user) return NextResponse.json({ error: 'ورود لازم است.' }, { status: 401 });
   try {
     const db = getServerDatabase();
+    if (request.nextUrl.searchParams.has('audit')) {
+      if (!isAdmin(user)) return NextResponse.json({ error: 'دسترسی مدیر لازم است.' }, { status: 403 });
+      const before = Number(request.nextUrl.searchParams.get('before') ?? Number.MAX_SAFE_INTEGER);
+      if (!Number.isSafeInteger(before) || before <= 0) return NextResponse.json({ error: 'شماره بازنگری معتبر نیست.' }, { status: 400 });
+      const rows = db.prepare(`
+        SELECT c.revision, u.display_name AS actor, c.created_at AS createdAt, c.audit_actions AS actions
+        FROM accounting_commands c JOIN users u ON u.id = c.user_id
+        WHERE c.audit_actions IS NOT NULL AND c.revision < ?
+        ORDER BY c.revision DESC LIMIT 51
+      `).all(before) as unknown as Array<{ revision: number; actor: string; createdAt: string; actions: string }>;
+      const entries = rows.slice(0, 50).map((row) => ({ ...row, actions: JSON.parse(row.actions) as AuditAction[] }));
+      return NextResponse.json({ entries, next: rows.length > 50 ? entries.at(-1)?.revision : null }, { headers: { 'Cache-Control': 'no-store, private' } });
+    }
     const revision = Number((db.prepare("SELECT value FROM app_meta WHERE key = 'accounting-state-revision'").get() as { value?: string } | undefined)?.value || 0);
     return NextResponse.json({ data: await loadAccountingData(), revision }, { headers: { 'Cache-Control': 'no-store, private' } });
   } catch {
@@ -118,10 +133,7 @@ export async function PUT(request: NextRequest) {
         const response = { ok: true as const, revision: nextRevision };
         const transactionStatements = [
           revisionAdvanceStatement(revision, nextRevision),
-          {
-            sql: 'INSERT INTO accounting_commands(command_id, user_id, revision, response_json, created_at) VALUES (?, ?, ?, ?, ?)',
-            bind: [body.commandId as string, user.id, nextRevision, JSON.stringify(response), new Date().toISOString()],
-          },
+          commandReceiptStatement(body.commandId as string, user.id, nextRevision, response, [{ name: 'import.json' }]),
         ];
         await replaceAccountingData(body.state as AccountingData, { transactionStatements });
         return NextResponse.json(response);
@@ -220,9 +232,18 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'برای ثبت مالی از فرمان عملیات استفاده کنید؛ نوشتن مستقیم سند یا گردش مجاز نیست.', code: 'DOMAIN_COMMAND_REQUIRED' }, { status: 400 });
       }
       let next = baseline;
-      for (const command of commands) next = command.type === 'domain.execute'
-        ? applyDomainCommand(next, command)
-        : applyAccountingMutations(next, [command]);
+      for (const command of commands) {
+        const updated = command.type === 'domain.execute' ? applyDomainCommand(next, command) : applyAccountingMutations(next, [command]);
+        if (command.type === 'settings.update' && (JSON.stringify(next.settings.financialPeriodLock) !== JSON.stringify(updated.settings.financialPeriodLock)
+          || JSON.stringify(next.settings.bankReconciliations) !== JSON.stringify(updated.settings.bankReconciliations)
+          || JSON.stringify(next.settings.recurringTransactions) !== JSON.stringify(updated.settings.recurringTransactions)
+          || JSON.stringify(next.settings.registerClosings) !== JSON.stringify(updated.settings.registerClosings))) {
+          return NextResponse.json({ error: 'تنظیمات مالی حفاظت‌شده فقط از فرمان اختصاصی قابل تغییرند.' }, { status: 400 });
+        }
+        const lockIssue = financialPeriodIssue(next, updated);
+        if (lockIssue) return NextResponse.json({ error: lockIssue, code: 'FINANCIAL_PERIOD_LOCKED', revision }, { status: 400 });
+        next = updated;
+      }
       // A settings command changes no historical document. Validate the settings
       // and their links without rejecting unrelated legacy invoices or stock.
       const validation = previous && commands.every((command) => command.type === 'settings.update')
@@ -249,10 +270,7 @@ export async function POST(request: NextRequest) {
       const response = { ok: true as const, revision: nextRevision };
       const transactionStatements = [
         revisionAdvanceStatement(body.expectedRevision === null ? 0 : Number(body.expectedRevision), nextRevision),
-        {
-          sql: 'INSERT INTO accounting_commands(command_id, user_id, revision, response_json, created_at) VALUES (?, ?, ?, ?, ?)',
-          bind: [commandId, user.id, nextRevision, JSON.stringify(response), new Date().toISOString()],
-        },
+        commandReceiptStatement(commandId, user.id, nextRevision, response, commands.map(auditAction)),
       ];
       if (previous) await syncAccountingData(previous, next, transactionStatements);
       else await replaceAccountingData(next, { transactionStatements });

@@ -1,6 +1,9 @@
 'use client';
+import { FilterChoices, TableToolbar } from '@/components/ui/table-toolbar';
 import { useUrlValue } from '@/hooks/use-url-value';
-import { RecordAction, RecordRow } from '@/components/ui/record-row';
+import { RecordAction } from '@/components/ui/record-row';
+import { RecordTable, type RecordColumn } from '@/components/ui/record-table';
+import tint from '@/components/ui/tinted-table.module.css';
 import { useRecordId } from '@/hooks/use-record-id';
 import { useSearchParams } from 'next/navigation';
 import { buildViewHref, invoiceViewHref } from '@/components/app-routes';
@@ -14,12 +17,12 @@ import { useMemo, useState } from 'react';
 import { Ban, CheckCircle2, Edit3, Eye, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { useAccountingStore } from '@/lib/store';
 import type { Invoice, ReturnDocument } from '@/lib/types';
-import { invoiceLineDiscount, invoiceLineNet, money, returnDocumentAmount, returnedQuantityForItem, uid } from '@/lib/utils';
+import { cn, invoiceLineDiscount, invoiceLineNet, money, normalizeDateKey, returnDocumentAmount, returnedQuantityForItem, uid } from '@/lib/utils';
 import { formatPersianDate, todayIso } from '@/lib/standards';
 import { JalaliDatePicker } from '@/components/ui/jalali-date-picker';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input, Textarea } from '@/components/ui/input';
 import { FormattedInput } from '@/components/ui/formatted-input';
@@ -27,6 +30,9 @@ import { confirmDialog, notify, promptDialog } from '@/lib/feedback';
 import { AppNavbarContent } from '@/components/app-navbar';
 import { Field } from '@/components/ui/field';
 import { RecordDetailsDialog } from '@/components/ui/record-details-dialog';
+import { ReturnRefundDialog } from '@/components/return-refund-dialog';
+import { returnRefundCapacity } from '@/lib/domain/return-refunds';
+import { PAYMENT_EPSILON } from '@/lib/payment-allocations';
 
 function blankReturn(invoice?: Invoice): ReturnDocument {
   const now = new Date().toISOString();
@@ -60,6 +66,9 @@ function blankReturn(invoice?: Invoice): ReturnDocument {
 
 export function ReturnsView() {
   const submission = usePersistedAction();
+  const [refundId, setRefundId] = useState<string | null>(null);
+  const [applyCredit, setApplyCredit] = useState(false);
+  const { payments, checks } = useAccountingStore(useShallow((state) => ({ payments: state.payments, checks: state.checks })));
   const fromInvoiceId = useSearchParams().get('fromInvoiceId');
   const { invoices,
     returns,
@@ -74,6 +83,9 @@ export function ReturnsView() {
   const [draft, setDraft] = useState<ReturnDocument>(() => blankReturn(fromInvoice));
   const [returnId, selectReturn] = useRecordId();
   const selectedReturn = returns.find((document) => document.id === returnId);
+  const refundDocument = returns.find((document) => document.id === refundId);
+  const refundPosition = selectedReturn ? returnRefundCapacity(selectedReturn, { invoices, returns, payments, checks }) : undefined;
+  const relatedRefunds = selectedReturn ? payments.filter((payment) => payment.refundOfReturnId === selectedReturn.id || payment.returnCredit?.returnId === selectedReturn.id) : [];
   const setSelectedReturn = (document: ReturnDocument | null) => selectReturn(document?.id ?? null);
   const [filter, setFilter] = useUrlValue<'all' | 'sale-return' | 'purchase-return'>('kind', 'all', (value) => value === 'sale-return' || value === 'purchase-return' ? value : 'all');
 
@@ -167,6 +179,16 @@ export function ReturnsView() {
     if (!result.ok) notify(result.message || 'حذف پیش‌نویس انجام نشد.', 'error');
   };
 
+  const columns: RecordColumn<ReturnDocument>[] = [
+    { id: 'number', title: 'شماره', sortValue: (document) => document.number, cell: (document) => <span className={tint.marker}><RecordAction onOpen={() => setSelectedReturn(document)}>{document.number}</RecordAction></span> },
+    { id: 'kind', title: 'نوع', cell: (document) => document.kind === 'sale-return' ? 'مرجوعی فروش' : 'مرجوعی خرید' },
+    { id: 'original', title: 'فاکتور اصلی', sortValue: (document) => document.originalInvoiceNumber, cell: (document) => <RecordAction href={invoiceViewHref(document.originalInvoiceId, document.kind === 'sale-return' ? 'sale' : 'purchase')}>{document.originalInvoiceNumber}</RecordAction> },
+    { id: 'customer', title: 'طرف حساب', sortValue: (document) => document.customerName, cell: (document) => <RecordAction href={buildViewHref('ledger', { customerId: document.customerId })}>{document.customerName}</RecordAction> },
+    { id: 'date', title: 'تاریخ', sortValue: (document) => normalizeDateKey(document.date), cell: (document) => formatPersianDate(document.date) },
+    { id: 'amount', title: 'مبلغ', sortValue: (document) => document.totalAmount, className: tint.amount, cell: (document) => money(document.totalAmount) + ' ' + settings.currency },
+    { id: 'status', title: 'وضعیت', sortValue: (document) => document.status, cell: (document) => <ReturnStatusBadge document={document} /> },
+  ];
+
   return <div className="space-y-5">
     <AppNavbarContent
       title="مرجوعی فروش و خرید"
@@ -175,37 +197,21 @@ export function ReturnsView() {
     />
 
     <Card>
-      <CardHeader className="flex-wrap">
-        <CardTitle>اسناد مرجوعی</CardTitle>
-        <div className="flex gap-2">
-          {[
-            ['all', 'همه'],
-            ['sale-return', 'مرجوعی فروش'],
-            ['purchase-return', 'مرجوعی خرید'],
-          ].map(([key, label]) => <Button key={key} variant={filter === key ? 'default' : 'outline'} size="sm" onClick={() => setFilter(key as typeof filter)}>{label}</Button>)}
-        </div>
-      </CardHeader>
-      <div className="table-wrap"><DataTable className="data-table min-w-[900px]">
-        <thead><tr><th>شماره</th><th>نوع</th><th>فاکتور اصلی</th><th>طرف حساب</th><th>تاریخ</th><th>مبلغ</th><th>وضعیت</th><th>عملیات</th></tr></thead>
-        <tbody>
-          {visible.map((document) => <RecordRow key={document.id} onOpen={() => setSelectedReturn(document)}>
-            <td><RecordAction onOpen={() => setSelectedReturn(document)}>{document.number}</RecordAction></td>
-            <td>{document.kind === 'sale-return' ? 'مرجوعی فروش' : 'مرجوعی خرید'}</td>
-            <td><RecordAction href={invoiceViewHref(document.originalInvoiceId, document.kind === 'sale-return' ? 'sale' : 'purchase')}>{document.originalInvoiceNumber}</RecordAction></td>
-            <td className="font-bold">{document.customerName}</td>
-            <td>{formatPersianDate(document.date)}</td>
-            <td className="font-black">{money(document.totalAmount)} {settings.currency}</td>
-            <td><ReturnStatusBadge document={document} /></td>
-            <td><div className="flex gap-1">
+      <TableToolbar choices={<FilterChoices label="نوع سند مرجوعی" value={filter} onChange={setFilter} options={[
+        { value: 'all', label: 'همه' },
+        { value: 'sale-return', label: 'مرجوعی فروش' },
+        { value: 'purchase-return', label: 'مرجوعی خرید' },
+      ]} />} />
+      <RecordTable tableId="returns" rows={visible} columns={columns} resetKey={filter} minWidth={900}
+        rowId={(document) => document.id} onOpenRow={setSelectedReturn}
+        emptyText="سند مرجوعی با این فیلتر پیدا نشد."
+        rowClassName={(document) => cn(tint.row, document.status === 'void' ? tint.rose : document.status === 'draft' ? tint.violet : document.kind === 'sale-return' ? tint.cyan : tint.pink)}
+        actions={(document) => <>
               <Button variant="ghost" size="icon" onClick={() => setSelectedReturn(document)} title="نمایش جزئیات" aria-label={'نمایش جزئیات مرجوعی ' + document.number}><Eye className="h-4 w-4" /></Button>
               {document.status === 'draft' && <Button variant="ghost" size="icon" onClick={() => editDraft(document)} title="ویرایش"><Edit3 className="h-4 w-4" /></Button>}
               {document.status === 'draft' && <Button variant="ghost" size="icon" className="text-rose-600" onClick={() => removeDraft(document)} title="حذف پیش‌نویس"><Trash2 className="h-4 w-4" /></Button>}
               {document.status === 'final' && <Button variant="danger" size="sm" onClick={() => voidDocument(document)}><Ban className="h-4 w-4" /> ابطال</Button>}
-            </div></td>
-          </RecordRow>)}
-          {!visible.length && <tr><td colSpan={8} className="!py-14 text-center text-slate-400">سند مرجوعی ثبت نشده است.</td></tr>}
-        </tbody>
-      </DataTable></div>
+            </>} />
     </Card>
 
     <Dialog open={open} onOpenChange={setOpen}>
@@ -227,8 +233,7 @@ export function ReturnsView() {
           <Field label="طرف حساب"><Input readOnly className="bg-slate-100" value={original?.customerName || draft.customerName} /></Field>
         </div>
 
-        {original ? <div className="max-h-[46vh] overflow-auto rounded-xl border border-slate-200">
-          <DataTable className="data-table min-w-[780px]">
+        {original ? <DataTable minWidth={780} viewportClassName="max-h-[46vh] rounded-xl border border-slate-200">
             <thead><tr><th>شرح</th><th>مقدار فاکتور</th><th>قبلاً مرجوع</th><th>قابل مرجوعی</th><th>مقدار این سند</th><th>قیمت واحد</th><th>تخفیف ردیف</th><th>قیمت خالص</th></tr></thead>
             <tbody>
               {draft.items.map((item) => {
@@ -248,8 +253,7 @@ export function ReturnsView() {
                 </tr>;
               })}
             </tbody>
-          </DataTable>
-        </div> : <div className="rounded-xl bg-slate-50 py-10 text-center text-sm text-slate-400">ابتدا فاکتور اصلی را انتخاب کنید.</div>}
+          </DataTable> : <div className="rounded-xl bg-slate-50 py-10 text-center text-sm text-slate-400">ابتدا فاکتور اصلی را انتخاب کنید.</div>}
 
         <div className="grid gap-3 md:grid-cols-[1fr_.45fr]">
           <Field label="توضیحات"><Textarea value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} placeholder="علت مرجوعی، شماره حواله یا توضیحات..." /></Field>
@@ -284,15 +288,30 @@ export function ReturnsView() {
       ] : []}
       onEdit={selectedReturn?.status === 'draft' ? () => { const document = selectedReturn; setSelectedReturn(null); editDraft(document); } : undefined}
     >
-      {selectedReturn && <div className="max-h-[35vh] overflow-auto rounded-xl border border-slate-200">
-        <DataTable className="data-table min-w-[420px]">
+      {selectedReturn?.status === 'final' && <div className="flex flex-wrap items-center gap-2 text-sm">
+        {refundPosition && refundPosition.available > PAYMENT_EPSILON && <Button variant="outline" size="sm" onClick={() => {
+          setApplyCredit(false);
+          setRefundId(selectedReturn.id);
+          setSelectedReturn(null);
+        }}>ثبت استرداد وجه · {money(refundPosition.available, 4)} {settings.currency}</Button>}
+        {refundPosition && refundPosition.available > PAYMENT_EPSILON && <Button variant="outline" size="sm" onClick={() => {
+          setApplyCredit(true);
+          setRefundId(selectedReturn.id);
+          setSelectedReturn(null);
+        }}>تخصیص به فاکتور دیگر</Button>}
+        {relatedRefunds.map((payment) => <RecordAction key={payment.id} href={buildViewHref('payments', { recordId: payment.id })}>{payment.returnCredit ? 'تخصیص اعتبار' : 'استرداد'} {payment.documentNumber} · {money(payment.amount, 4)}</RecordAction>)}
+      </div>}
+      {selectedReturn && <DataTable minWidth={420} viewportClassName="max-h-[35vh] rounded-xl border border-slate-200">
           <thead><tr><th>شرح</th><th>مقدار</th><th>قیمت واحد</th></tr></thead>
           <tbody>{selectedReturn.items.filter((item) => item.qty > 0).map((item) => <tr key={item.id}>
             <td><RecordAction href={item.productId ? buildViewHref('products', { recordId: item.productId }) : undefined}>{item.description}</RecordAction></td><td>{money(item.qty)} {item.unit}</td><td>{money(item.unitPrice)} {settings.currency}</td>
           </tr>)}</tbody>
-        </DataTable>
-      </div>}
+        </DataTable>}
     </RecordDetailsDialog>
+    {refundDocument && <ReturnRefundDialog key={refundDocument.id} document={refundDocument} credit={applyCredit} onClose={() => {
+      setRefundId(null);
+      setSelectedReturn(refundDocument);
+    }} />}
   </div>;
 }
 

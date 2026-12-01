@@ -94,7 +94,7 @@ button, input, textarea, select { font: inherit; }
 .scrollbar-thin { scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
 .app-shell { min-height: 100vh; }
 .table-wrap { overflow-x: auto; }
-.data-table { width: 100%; border-collapse: collapse; min-width: 720px; }
+.data-table { width: 100%; border-collapse: collapse; min-width: var(--table-min-width, 720px); }
 .data-table th { background: #f8fafc; color: #64748b; font-size: 12px; font-weight: 700; text-align: right; padding: 11px 12px; border-bottom: 1px solid #e2e8f0; white-space: nowrap; }
 .data-table td { padding: 12px; border-bottom: 1px solid #f1f5f9; font-size: 13px; vertical-align: middle; }
 .data-table tr:last-child td { border-bottom: 0; }
@@ -1495,7 +1495,7 @@ button, input, textarea, select { font: inherit; }
     padding-inline: 5mm !important;
   }
   .data-table {
-    min-width: 640px;
+    min-width: var(--table-min-width, 640px);
   }
 }
 
@@ -1603,6 +1603,9 @@ button, input, textarea, select { font: inherit; }
     min-height: 0 !important;
     margin: 0 !important;
   }
+
+  .print-surface .table-wrap { overflow: visible; }
+  .print-surface .data-table { min-width: 0; }
 
   .invoice-paper {
     width: 100% !important;

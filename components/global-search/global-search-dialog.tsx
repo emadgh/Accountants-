@@ -1,4 +1,5 @@
 'use client';
+import { settingsHref, settingsSections } from '@/lib/settings-sections';
 
 import * as React from 'react';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
@@ -176,11 +177,9 @@ function buildRecordGroups(query: string, data: SearchRecords): SearchGroup[] {
       id: row.id, title: 'مرجوعی ' + row.number, description: row.customerName,
       terms: [row.originalInvoiceNumber, row.notes], href: buildViewHref('returns', { recordId: row.id }),
     })) },
-    { id: 'settings-sections', heading: 'بخش‌های تنظیمات', records: [
-      { id: 'workspace', title: 'چیدمان منو و ظاهر', description: 'محیط خدماتی، فردی یا فروشگاهی', href: '/settings#workspace' },
-      { id: 'documents', title: 'قالب و شماره‌گذاری اسناد', description: 'تنظیمات عمومی اسناد', href: '/settings#document-settings' },
-      { id: 'backup', title: 'نسخه پشتیبان و بازیابی', description: 'بکاپ و Snapshot', href: '/settings#backup' },
-    ] },
+    { id: 'settings-sections', heading: 'بخش‌های تنظیمات', records: settingsSections.map(({ value, label, description }) => ({
+      id: value, title: label, description, href: settingsHref(value),
+    })) },
   ];
   return groups.map(({ id, heading, records }) => ({
     id, heading,

@@ -15,6 +15,7 @@ import {
   uid
 } from '../utils';
 import { productKindForInvoice } from './product-kind';
+import { invoicePostingIssue } from './invoice-posting';
 import { closedInvoiceAmount } from '../balance-closures';
 
 export function withInvoiceStatuses(
@@ -54,6 +55,8 @@ export function appendAudit(invoice: Invoice, action: InvoiceAuditAction, revisi
 }
 
 export function validatePosting(customers: Customer[], products: Product[], invoice: Invoice, allInvoices: Invoice[]): StoreOperationResult {
+  const postingIssue = invoicePostingIssue(invoice);
+  if (postingIssue) return { ok: false, message: postingIssue };
   if (!invoice.number.trim()) return { ok: false, message: 'شماره فاکتور نمی‌تواند خالی باشد.' };
   if (!invoice.customerName.trim()) return { ok: false, message: 'طرف حساب را مشخص کنید.' };
   if (!invoice.customerId || !customers.some((customer) => customer.id === invoice.customerId)) {

@@ -5,8 +5,11 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { SQLITE_MIGRATIONS, SQLITE_SCHEMA_SQL, SQLITE_SCHEMA_VERSION } from './schema';
 import { configureServerSqlExecutor, type SqlBind } from './database';
+import { accountingBook } from './book-config';
 
-export const DATABASE_DIRECTORY = resolve(process.env.ACCOUNTING_DATA_DIR || join(process.cwd(), 'data'));
+const defaultDirectory = join(process.cwd(), 'data');
+export const DATABASE_DIRECTORY = resolve(process.env.ACCOUNTING_DATA_DIR
+  || (accountingBook ? join(defaultDirectory, 'books', 'book-' + accountingBook) : defaultDirectory));
 const PUBLIC_DIRECTORY = resolve(process.cwd(), 'public');
 const directoryRelativeToPublic = relative(PUBLIC_DIRECTORY, DATABASE_DIRECTORY);
 if (directoryRelativeToPublic === '' || (!directoryRelativeToPublic.startsWith('..') && !isAbsolute(directoryRelativeToPublic))) {

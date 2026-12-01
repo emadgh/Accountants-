@@ -7,7 +7,7 @@ export type InvoicePaperSize = 'A4' | 'A5';
 export type ReturnKind = 'sale-return' | 'purchase-return';
 export type ReturnStatus = 'draft' | 'final' | 'void';
 export type InvoiceStatus = 'draft' | 'final' | 'partial' | 'settled' | 'void';
-export type PaymentMethod = 'cash' | 'card' | 'check';
+export type PaymentMethod = 'cash' | 'card' | 'check' | 'return-credit';
 export type PaymentDirection = 'receipt' | 'payment';
 export type CheckStatus = 'pending' | 'cleared' | 'bounced';
 export type DocumentSequenceKey = 'sale' | 'purchase' | 'receipt' | 'payment' | 'check' | 'quote';
@@ -106,12 +106,14 @@ export interface Invoice {
   createdAt: string;
   updatedAt: string;
   revision?: number;
+  postingVersion?: 2;
   finalizedAt?: string;
   voidedAt?: string;
   voidReason?: string;
   auditTrail?: InvoiceAuditEntry[];
   migrationReview?: { status: 'needs-review'; reason: string };
   projectId?: string;
+  projectMilestoneId?: string;
   quoteId?: string;
   dueDate?: string;
   installments?: Array<{ id: string; dueDate: string; amount: number }>;
@@ -148,7 +150,10 @@ export interface Project {
   status: ProjectStatus;
   dueDate?: string;
   agreedAmount: number;
+  costBudget?: number;
   notes: string;
+  milestones?: Array<{ id: string; title: string; dueDate?: string; approvedAt?: string; invoiceId?: string; billingAmount?: number }>;
+  invoiceAllocations?: Array<{ invoiceId: string; lineIds: string[] }>;
   createdAt: string;
   updatedAt: string;
 }
@@ -214,6 +219,11 @@ export interface Payment {
   documentNumber: string;
   invoiceId?: string;
   allocations?: PaymentAllocation[];
+  openingAllocation?: number;
+  refundOfReturnId?: string;
+  returnCredit?: { returnId: string; sourceInvoiceId: string };
+  projectId?: string;
+  settlementAccountId?: string;
   customerId: string;
   direction: PaymentDirection;
   method: PaymentMethod;
@@ -235,6 +245,7 @@ export interface CheckRecord {
   bank: string;
   owner: string;
   status: CheckStatus;
+  statusHistory?: Array<{ date: string; status: CheckStatus }>;
   notes?: string;
 }
 
@@ -249,6 +260,8 @@ export type StockMovementAction =
   | 'return-finalize'
   | 'return-void-reversal'
   | 'count'
+  | 'project-consumption'
+  | 'project-material-return'
   | 'manual-adjustment';
 
 export interface StockMovement {
@@ -267,6 +280,9 @@ export interface StockMovement {
   sourceId: string;
   sourceReference?: string;
   sourceKind?: InvoiceKind | ReturnKind;
+  sourceLineId?: string;
+  projectId?: string;
+  returnFromMovementId?: string;
   note?: string;
 }
 
@@ -287,6 +303,15 @@ export interface BalanceClosureInput {
   allocations: PaymentAllocation[];
 }
 
+export type CreditClosureKind = 'tip' | 'rounding' | 'other';
+export interface CreditClosureInput {
+  customerId: string;
+  date: string;
+  kind: CreditClosureKind;
+  note: string;
+  amount: number;
+}
+
 export interface AccountAdjustment {
   id: string;
   customerId: string;
@@ -295,6 +320,7 @@ export interface AccountAdjustment {
   note: string;
   createdAt: string;
   closure?: { invoiceId: string; kind: BalanceClosureKind; reversalOf?: string };
+  creditClosure?: { kind: CreditClosureKind; receipts: Array<{ paymentId: string; amount: number }>; reversalOf?: string };
 }
 
 export type LedgerEntryKind =
@@ -350,6 +376,12 @@ export type SystemAccountKey =
   | 'cogs'
   | 'general-expense'
   | 'purchase-service-expense'
+  | 'sale-tax'
+  | 'purchase-tax'
+  | 'shipping-revenue'
+  | 'installment-income'
+  | 'purchase-price-variance'
+  | 'project-material-expense'
   | BalanceClosureKind;
 
 export interface Account {
@@ -360,6 +392,7 @@ export interface Account {
   normalBalance: NormalBalance;
   parentId?: string;
   systemKey?: SystemAccountKey;
+  settlementKind?: 'bank' | 'cash';
   active: boolean;
 }
 
@@ -387,7 +420,7 @@ export interface JournalEntry {
   lines: JournalLine[];
 }
 
-export type MoneyTransactionKind = 'income' | 'expense';
+export type MoneyTransactionKind = 'income' | 'expense' | 'transfer';
 export type MoneyTransactionStatus = 'final' | 'void';
 
 export interface MoneyTransaction {
@@ -405,6 +438,14 @@ export interface MoneyTransaction {
   voidedAt?: string;
   voidReason?: string;
   projectId?: string;
+}
+
+export interface RecurringTransaction {
+  id: string;
+  transaction: Pick<MoneyTransaction, 'kind' | 'amount' | 'description' | 'reference' | 'settlementAccountId' | 'categoryAccountId'>;
+  nextDate: string;
+  intervalDays: number;
+  paused: boolean;
 }
 
 export interface BusinessProfile {
@@ -447,6 +488,37 @@ export interface BusinessSettings {
   defaultBusinessProfileId: string;
   defaultInvoiceTemplateId: InvoiceTemplateId;
   defaultInvoicePaperSize: InvoicePaperSize;
+  financialPeriodLock?: Array<{ through: string; reason: string; at: string }>;
+  bankReconciliations?: BankReconciliation[];
+  recurringTransactions?: RecurringTransaction[];
+  registerClosings?: RegisterClosing[];
+}
+
+export interface RegisterClosing {
+  id: string;
+  date: string;
+  cashAccountId: string;
+  cardAccountId: string;
+  countedCash: number;
+  countedCard: number;
+  expectedCash: number;
+  expectedCard: number;
+  note: string;
+  createdAt: string;
+  voidedAt?: string;
+  voidReason?: string;
+}
+
+export interface BankReconciliation {
+  id: string;
+  accountId: string;
+  through: string;
+  closingBalance: number;
+  lineKeys: string[];
+  reference?: string;
+  createdAt: string;
+  voidedAt?: string;
+  voidReason?: string;
 }
 
 export interface AccountingData {

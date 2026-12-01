@@ -6,17 +6,17 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Field, FieldGroup } from '@/components/ui/field';
 import { FormattedInput } from '@/components/ui/formatted-input';
-import { Textarea } from '@/components/ui/input';
+import { Textarea, Select } from '@/components/ui/input';
 import { JalaliDatePicker } from '@/components/ui/jalali-date-picker';
 import { usePersistedAction } from '@/hooks/use-persisted-action';
 import { balanceClosureLabels } from '@/lib/balance-closures';
-import { paymentCapacity } from '@/lib/domain/payment-capacity';
+import { paymentCapacity, unappliedReceipts } from '@/lib/domain/payment-capacity';
 import { notify } from '@/lib/feedback';
-import { allocatedPaymentAmount, paymentAllocations, PAYMENT_EPSILON } from '@/lib/payment-allocations';
+import { allocatedPaymentAmount, PAYMENT_EPSILON } from '@/lib/payment-allocations';
 import { formatPersianDate, todayIso } from '@/lib/standards';
 import { useAccountingStore } from '@/lib/store';
 import type { BalanceClosureKind } from '@/lib/types';
-import { effectivePaymentAmount, money, normalizeDateKey } from '@/lib/utils';
+import { money, normalizeDateKey } from '@/lib/utils';
 
 export function BalanceClosureDialog({ customerId, balance, currency, onClose }: {
   customerId: string; balance: number; currency: string; onClose: () => void;
@@ -39,8 +39,7 @@ export function BalanceClosureDialog({ customerId, balance, currency, onClose }:
   const allocations = Object.entries(amounts).filter(([, amount]) => amount > PAYMENT_EPSILON)
     .map(([invoiceId, amount]) => ({ invoiceId, amount }));
   const total = allocatedPaymentAmount(allocations);
-  const unapplied = payments.filter((item) => item.customerId === customerId && item.direction === 'receipt')
-    .reduce((sum, item) => sum + Math.max(0, effectivePaymentAmount(item, checks) - allocatedPaymentAmount(paymentAllocations(item))), 0);
+  const unapplied = unappliedReceipts(payments, checks, adjustments).get(customerId) ?? 0;
   const invalid = !date || !note.trim() || total <= PAYMENT_EPSILON || total > balance + PAYMENT_EPSILON
     || allocations.some(({ invoiceId, amount }) => {
       const row = rows.find(({ invoice }) => invoice.id === invoiceId);
@@ -58,9 +57,9 @@ export function BalanceClosureDialog({ customerId, balance, currency, onClose }:
       </DialogHeader>
       {unapplied > PAYMENT_EPSILON && <p className="text-sm text-amber-800">{formatted(unapplied)} دریافت تخصیص‌نیافته وجود دارد. سهم فاکتورها را پیش از بستن مانده بررسی کن.</p>}
       <FieldGroup className="sm:grid-cols-2">
-        <Field label="نوع بستن مانده"><select className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm" value={kind} disabled={busy} onChange={(event) => setKind(event.target.value as BalanceClosureKind)}>
+        <Field label="نوع بستن مانده"><Select value={kind} disabled={busy} onChange={(event) => setKind(event.target.value as BalanceClosureKind)}>
           {Object.entries(balanceClosureLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </select></Field>
+        </Select></Field>
         <Field label="تاریخ سند"><JalaliDatePicker value={date} onChange={setDate} required disabled={busy} /></Field>
       </FieldGroup>
       <div className="grid max-h-[35dvh] gap-2 overflow-y-auto">

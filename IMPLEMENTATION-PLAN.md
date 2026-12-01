@@ -122,3 +122,15 @@ Progress for the approved service-first and small-retail roadmap. Existing work 
 ## Structure and shared UX follow-up — 2026-10-03
 
 The approved structural roadmap and its verification checklist are tracked in [STRUCTURE-UX-PLAN.md](./STRUCTURE-UX-PLAN.md). This follow-up preserves legacy backup compatibility and historical financial entries; tax semantics and additional product features remain separate work.
+
+## Financial and project follow-up
+
+- [x] Attribute individual lines of mixed sales invoices to projects and report the resulting project totals.
+- [x] Track project cost budgets, approved milestone billing, accountable stock consumption and return, and unapplied project advances.
+- [x] Split sales taxes, shipping and financing income for new postings. Allocate purchase discounts and freight into acquisition cost while preserving historical entries.
+- [x] Support refunds on settled returns and apply remaining return credit to another eligible invoice without a new cash movement.
+- [x] Support multiple settlement accounts, internal transfers, statement reconciliation, and daily cash/card counts.
+- [x] Record new financial commands in an admin audit view and support confirmation-based recurring transactions.
+- [x] Start independent books with separate data, attachments, login cookies and backup scope.
+
+Verification on Node 24.21.0 used fixtures and temporary SQLite databases. TypeScript, 80 tests across 14 files, and the production build passed. Two local production instances also passed database and session isolation checks.

@@ -16,9 +16,11 @@ import type {
   StockMovement,
   SystemAccountKey,
 } from './types';
-import { effectivePaymentAmount, invoiceLineNet, invoiceTotal, resolvedPaymentDirection, uid } from './utils';
+import { checkPaymentEvents, effectivePaymentAmount, invoiceLineNet, invoiceTotal, resolvedPaymentDirection, uid } from './utils';
 import { productKindForInvoice } from './domain/product-kind';
 import { balanceClosureLabels, isBalanceClosureKind } from './balance-closures';
+import { invoicePostingParts } from './domain/invoice-posting';
+import { paymentSettlementKind } from './domain/settlement-accounts';
 
 export const SYSTEM_ACCOUNTS: Account[] = [
   { id: 'acct_cash', code: '1101', name: 'صندوق', type: 'asset', normalBalance: 'debit', systemKey: 'cash', active: true },
@@ -35,8 +37,38 @@ export const SYSTEM_ACCOUNTS: Account[] = [
   { id: 'acct_purchase_service', code: '5202', name: 'خرید خدمات / هزینه مستقیم', type: 'expense', normalBalance: 'debit', systemKey: 'purchase-service-expense', active: true },
 ];
 
+const invoiceAccounts: Account[] = [
+  { id: 'acct_sale_tax', code: '2102', name: 'مالیات و عوارض فروش', type: 'liability', normalBalance: 'credit', systemKey: 'sale-tax', active: true },
+  { id: 'acct_purchase_tax', code: '1202', name: 'مالیات خرید در انتظار تعیین تکلیف', type: 'asset', normalBalance: 'debit', systemKey: 'purchase-tax', active: true },
+  { id: 'acct_shipping_income', code: '4202', name: 'درآمد حمل فروش', type: 'revenue', normalBalance: 'credit', systemKey: 'shipping-revenue', active: true },
+  { id: 'acct_installment_income', code: '4203', name: 'درآمد فروش اقساطی', type: 'revenue', normalBalance: 'credit', systemKey: 'installment-income', active: true },
+  { id: 'acct_purchase_price_variance', code: '5205', name: 'اختلاف بهای مرجوعی خرید', type: 'expense', normalBalance: 'debit', systemKey: 'purchase-price-variance', active: true },
+];
+const projectMaterialAccount: Account = {
+  id: 'acct_project_material', code: '5206', name: 'هزینه مصالح مصرفی پروژه', type: 'expense', normalBalance: 'debit', systemKey: 'project-material-expense', active: true,
+};
+
+function ensureAccounts(accounts: Account[], definitions: readonly Account[]) {
+  const missing = definitions.filter(({ systemKey }) => !accounts.some((account) => account.systemKey === systemKey));
+  if (!missing.length) return accounts;
+  const seenIds = new Set(accounts.map(({ id }) => id));
+  const seenCodes = new Set(accounts.map(({ code }) => code));
+  return [...accounts, ...missing.map((account) => {
+    let { id, code } = account;
+    while (seenIds.has(id)) id += '_';
+    while (seenCodes.has(code)) code += '-';
+    seenIds.add(id);
+    seenCodes.add(code);
+    return { ...account, id, code };
+  })];
+}
+export const ensureInvoicePostingAccounts = (accounts: Account[]) => ensureAccounts(accounts, invoiceAccounts);
+export const ensureProjectMaterialAccount = (accounts: Account[]) => ensureAccounts(accounts, [projectMaterialAccount]);
+
 export function normalizeAccounts(accounts?: Account[]) {
-  const custom = (accounts || []).filter((account) => !account.systemKey || isBalanceClosureKind(account.systemKey));
+  const custom = (accounts || []).filter((account) => !account.systemKey || isBalanceClosureKind(account.systemKey)
+    || account.systemKey === projectMaterialAccount.systemKey
+    || invoiceAccounts.some(({ systemKey }) => account.systemKey === systemKey));
   const overrides = new Map((accounts || []).filter((account) => account.systemKey).map((account) => [account.systemKey, account]));
   return [
     ...SYSTEM_ACCOUNTS.map((system) => ({ ...system, ...(overrides.get(system.systemKey!) || {}), id: system.id, systemKey: system.systemKey })),
@@ -103,6 +135,12 @@ function entry(
 }
 
 export function projectPurchaseInvoiceAllocation(invoice: Invoice, products: Product[]) {
+  if (invoice.postingVersion === 2) {
+    const posting = invoicePostingParts(invoice);
+    const product = posting.rows.filter(({ item }) => productKindForInvoice(products.find((candidate) => candidate.id === item.productId), invoice) === 'product')
+      .reduce((sum, row) => sum + row.cost, 0);
+    return { product, service: invoiceTotal(invoice) - posting.tax - product };
+  }
   const raw = invoice.items.map((item) => {
     const product = item.productId ? products.find((candidate) => candidate.id === item.productId) : undefined;
     return { amount: invoiceLineNet(item), product: productKindForInvoice(product, invoice) === 'product' };
@@ -116,6 +154,12 @@ export function projectPurchaseInvoiceAllocation(invoice: Invoice, products: Pro
 }
 
 export function projectPurchaseReturnAllocation(document: ReturnDocument, original: Invoice, products: Product[]) {
+  if (original.postingVersion === 2) {
+    const posting = invoicePostingParts(original, document.items);
+    const product = posting.rows.filter(({ item }) => productKindForInvoice(products.find((candidate) => candidate.id === item.productId), original) === 'product')
+      .reduce((sum, row) => sum + row.cost, 0);
+    return { product, service: document.totalAmount - posting.tax - product };
+  }
   const raw = document.items.map((item) => {
     const source = original.items.find((candidate) => candidate.id === item.originalItemId);
     const product = source?.productId ? products.find((candidate) => candidate.id === source.productId) : undefined;
@@ -140,6 +184,7 @@ export function journalForInvoice(
 ) {
   const results: JournalEntry[] = [];
   const total = invoiceTotal(invoice);
+  const posting = invoice.postingVersion === 2 ? invoicePostingParts(invoice) : undefined;
   if (invoice.kind === 'sale') {
     const financial = entry(
       invoice.date,
@@ -150,7 +195,12 @@ export function journalForInvoice(
       action,
       [
         line(systemAccountId(accounts, 'accounts-receivable'), total, 0, invoice.customerName),
-        line(systemAccountId(accounts, 'sales-revenue'), 0, total, invoice.customerName),
+        line(systemAccountId(accounts, 'sales-revenue'), 0, posting?.commercial ?? total, invoice.customerName),
+        ...(posting ? [
+          line(systemAccountId(accounts, 'sale-tax'), 0, posting.tax),
+          line(systemAccountId(accounts, 'shipping-revenue'), 0, posting.shipping),
+          line(systemAccountId(accounts, 'installment-income'), 0, posting.financeCharge),
+        ] : []),
       ]
     );
     if (financial) results.push(financial);
@@ -185,6 +235,7 @@ export function journalForInvoice(
       [
         line(systemAccountId(accounts, 'inventory'), allocation.product, 0),
         line(systemAccountId(accounts, 'purchase-service-expense'), allocation.service, 0),
+        ...(posting ? [line(systemAccountId(accounts, 'purchase-tax'), posting.tax)] : []),
         line(systemAccountId(accounts, 'accounts-payable'), 0, total, invoice.customerName),
       ]
     );
@@ -202,6 +253,7 @@ export function journalForReturn(
 ) {
   const results: JournalEntry[] = [];
   const total = Number(document.totalAmount || 0);
+  const posting = original.postingVersion === 2 ? invoicePostingParts(original, document.items) : undefined;
   if (document.kind === 'sale-return') {
     const financial = entry(
       document.date,
@@ -211,7 +263,12 @@ export function journalForReturn(
       document.number,
       'post',
       [
-        line(systemAccountId(accounts, 'sales-returns'), total, 0),
+        line(systemAccountId(accounts, 'sales-returns'), posting?.commercial ?? total, 0),
+        ...(posting ? [
+          line(systemAccountId(accounts, 'sale-tax'), posting.tax),
+          line(systemAccountId(accounts, 'shipping-revenue'), posting.shipping),
+          line(systemAccountId(accounts, 'installment-income'), posting.financeCharge),
+        ] : []),
         line(systemAccountId(accounts, 'accounts-receivable'), 0, total, document.customerName),
       ]
     );
@@ -237,6 +294,10 @@ export function journalForReturn(
     }
   } else {
     const allocation = projectPurchaseReturnAllocation(document, original, products);
+    const stockReduction = posting ? movements
+      .filter((movement) => movement.sourceType === 'return' && movement.sourceId === document.id && movement.quantity < 0)
+      .reduce((sum, movement) => sum - movement.quantity * movement.unitCost, 0) : allocation.product;
+    const variance = stockReduction - allocation.product;
     const financial = entry(
       document.date,
       'مرجوعی خرید ' + document.number,
@@ -246,8 +307,12 @@ export function journalForReturn(
       'post',
       [
         line(systemAccountId(accounts, 'accounts-payable'), total, 0, document.customerName),
-        line(systemAccountId(accounts, 'inventory'), 0, allocation.product),
+        line(systemAccountId(accounts, 'inventory'), 0, stockReduction),
         line(systemAccountId(accounts, 'purchase-service-expense'), 0, allocation.service),
+        ...(posting ? [
+          line(systemAccountId(accounts, 'purchase-tax'), 0, posting.tax),
+          line(systemAccountId(accounts, 'purchase-price-variance'), Math.max(0, variance), Math.max(0, -variance)),
+        ] : []),
       ]
     );
     if (financial) results.push(financial);
@@ -256,13 +321,14 @@ export function journalForReturn(
 }
 
 export function journalForPayment(payment: Payment, accounts: Account[]) {
+  if (payment.method === 'return-credit') return [];
   const amount = Number(payment.amount || 0);
-  const settlementKey: SystemAccountKey = payment.method === 'cash' ? 'cash' : 'bank';
-  const settlement = systemAccountId(accounts, settlementKey);
+  const settlement = payment.settlementAccountId ?? systemAccountId(accounts, paymentSettlementKind(payment.method));
   const direction = payment.direction;
+  const counterAccount = systemAccountId(accounts, (direction === 'receipt') !== Boolean(payment.refundOfReturnId) ? 'accounts-receivable' : 'accounts-payable');
   const result = entry(
     payment.date,
-    direction === 'receipt' ? 'دریافت از طرف حساب' : 'پرداخت به طرف حساب',
+    payment.refundOfReturnId ? 'استرداد وجه مرجوعی' : direction === 'receipt' ? 'دریافت از طرف حساب' : 'پرداخت به طرف حساب',
     'payment',
     payment.id,
     payment.reference,
@@ -270,10 +336,10 @@ export function journalForPayment(payment: Payment, accounts: Account[]) {
     direction === 'receipt'
       ? [
           line(settlement, amount, 0),
-          line(systemAccountId(accounts, 'accounts-receivable'), 0, amount),
+          line(counterAccount, 0, amount),
         ]
       : [
-          line(systemAccountId(accounts, 'accounts-payable'), amount, 0),
+          line(counterAccount, amount, 0),
           line(settlement, 0, amount),
         ]
   );
@@ -298,6 +364,13 @@ export function journalForMoneyTransaction(transaction: MoneyTransaction, accoun
 
 export function journalForCustomerAdjustment(adjustment: AccountAdjustment, accounts: Account[]) {
   const amount = Math.abs(Number(adjustment.amount || 0));
+  if (adjustment.creditClosure) {
+    const receivable = systemAccountId(accounts, 'accounts-receivable');
+    const income = systemAccountId(accounts, 'other-income');
+    const result = entry(adjustment.date, adjustment.note, 'system', adjustment.id, adjustment.id, 'post',
+      adjustment.creditClosure.reversalOf ? [line(income, amount), line(receivable, 0, amount)] : [line(receivable, amount), line(income, 0, amount)]);
+    return result ? [result] : [];
+  }
   if (adjustment.closure) {
     const offset = systemAccountId(accounts, adjustment.closure.kind);
     const receivable = systemAccountId(accounts, 'accounts-receivable');
@@ -329,6 +402,7 @@ export function journalForCustomerAdjustment(adjustment: AccountAdjustment, acco
 export function journalForStockAdjustment(movement: StockMovement, accounts: Account[]) {
   const amount = Math.abs(Number(movement.quantity || 0) * Number(movement.unitCost || 0));
   if (amount <= 0.0001) return [];
+  const material = movement.projectId ? systemAccountId(accounts, 'project-material-expense') : undefined;
   const result = entry(
     movement.date,
     movement.note || 'اصلاح موجودی',
@@ -339,10 +413,10 @@ export function journalForStockAdjustment(movement: StockMovement, accounts: Acc
     movement.quantity > 0
       ? [
           line(systemAccountId(accounts, 'inventory'), amount, 0),
-          line(systemAccountId(accounts, 'opening-equity'), 0, amount),
+          line(material ?? systemAccountId(accounts, 'opening-equity'), 0, amount),
         ]
       : [
-          line(systemAccountId(accounts, 'general-expense'), amount, 0),
+          line(material ?? systemAccountId(accounts, 'general-expense'), amount, 0),
           line(systemAccountId(accounts, 'inventory'), 0, amount),
         ]
   );
@@ -447,8 +521,8 @@ export function buildOpeningJournal(data: AccountingData, accounts: Account[]) {
     if (!original) continue;
     const movements = (data.stockMovements || []).filter((movement) => movement.sourceType === 'return' && movement.sourceId === document.id);
     const restoredCost = movements.reduce((sum, movement) => sum + Number(movement.quantity || 0) * Number(movement.unitCost || 0), 0);
-    const synthetic = restoredCost > 0
-      ? [{ ...movements[0], id: 'synthetic', sourceType: 'return' as const, sourceId: document.id, quantity: 1, unitCost: restoredCost } as StockMovement]
+    const synthetic = Math.abs(restoredCost) > 0.0001
+      ? [{ ...movements[0], id: 'synthetic', sourceType: 'return' as const, sourceId: document.id, quantity: Math.sign(restoredCost), unitCost: Math.abs(restoredCost) } as StockMovement]
       : [];
     entries.push(...journalForReturn(document, original, data.products || [], synthetic, accounts));
   }
@@ -456,8 +530,16 @@ export function buildOpeningJournal(data: AccountingData, accounts: Account[]) {
   for (const payment of data.payments || []) {
     const invoice = payment.invoiceId ? data.invoices.find((item) => item.id === payment.invoiceId) : undefined;
     const normalized = { ...payment, direction: resolvedPaymentDirection(payment, invoice) };
-    if (effectivePaymentAmount(normalized, data.checks || []) <= 0) continue;
-    entries.push(...journalForPayment(normalized, accounts));
+    const check = payment.method === 'check' ? data.checks?.find((item) => item.id === payment.checkId) : undefined;
+    const events = checkPaymentEvents(payment, check);
+    if (events.length) {
+      for (const { date, cleared } of events) {
+        entries.push(...(cleared ? journalForPayment({ ...normalized, date }, accounts)
+          : reverseActiveSourceEntries(entries, 'payment', payment.id, date, 'برگشت اثر چک ' + check?.number, 'status-reversal')));
+      }
+    } else if (effectivePaymentAmount(normalized, data.checks || []) > 0) {
+      entries.push(...journalForPayment(normalized, accounts));
+    }
   }
 
   for (const movement of (data.stockMovements || []).filter((item) => item.sourceType === 'adjustment')) {

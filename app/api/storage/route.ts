@@ -13,6 +13,7 @@ import { clearAccountingData, loadAccountingData, replaceAccountingData } from '
 import { inspectZipArchive } from '@/lib/zip-limits';
 import { createFullAccountingSnapshot, deleteAccountingSnapshot, installSnapshotAttachments, listAccountingSnapshotMetadata, readAccountingSnapshot } from '@/lib/persistence/snapshots';
 import { revisionAdvanceStatement } from '@/lib/persistence/revision';
+import { commandReceiptStatement } from '@/lib/persistence/command-audit';
 import { validateAccountingData } from '@/lib/accounting-validation';
 
 export const runtime = 'nodejs';
@@ -194,7 +195,7 @@ export async function POST(request: NextRequest) {
       const response = { ok: true, revision: nextRevision };
       await replaceAccountingData(data, { transactionStatements: [
         revisionAdvanceStatement(expectedRevision, nextRevision),
-        { sql: 'INSERT INTO accounting_commands(command_id, user_id, revision, response_json, created_at) VALUES (?, ?, ?, ?, ?)', bind: [commandId, user.id, nextRevision, JSON.stringify(response), new Date().toISOString()] },
+        commandReceiptStatement(commandId, user.id, nextRevision, response, [{ name: 'import.zip' }]),
       ] });
       return NextResponse.json(response);
     } catch (error) {
@@ -246,7 +247,7 @@ export async function POST(request: NextRequest) {
       try {
         await replaceAccountingData(data, { transactionStatements: [
           revisionAdvanceStatement(expectedRevision, nextRevision),
-          { sql: 'INSERT INTO accounting_commands(command_id, user_id, revision, response_json, created_at) VALUES (?, ?, ?, ?, ?)', bind: [commandId, user.id, nextRevision, JSON.stringify(response), new Date().toISOString()] },
+          commandReceiptStatement(commandId, user.id, nextRevision, response, [{ name: 'snapshot.restore', recordId: body.id }]),
         ] });
       } catch (error) {
         rollbackFiles();
@@ -272,7 +273,7 @@ export async function POST(request: NextRequest) {
       const response = { ok: true, revision };
       await clearAccountingData([
         revisionAdvanceStatement(expectedRevision, revision),
-        { sql: 'INSERT INTO accounting_commands(command_id, user_id, revision, response_json, created_at) VALUES (?, ?, ?, ?, ?)', bind: [commandId, user.id, revision, JSON.stringify(response), new Date().toISOString()] },
+        commandReceiptStatement(commandId, user.id, revision, response, [{ name: 'database.clear' }]),
       ]);
       for (const attachment of current?.attachments || []) {
         for (const key of [attachment.storageKey, attachment.thumbnailKey].filter((item): item is string => !!item)) {

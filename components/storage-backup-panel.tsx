@@ -2,6 +2,7 @@
 import { useShallow } from 'zustand/react/shallow';
 
 import { useEffect, useRef, useState } from 'react';
+import { AppNavbarContent } from '@/components/app-navbar';
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -28,7 +29,8 @@ import {
 } from '@/lib/storage';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { RecordTable, type RecordColumn } from '@/components/ui/record-table';
 import { MetricCard } from '@/components/ui/metric-card';
 import { Panel } from '@/components/ui/panel';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -59,21 +61,28 @@ function reasonLabel(reason: AccountingSnapshotMeta['reason']) {
   return 'مهاجرت';
 }
 
-export function StorageBackupPanel() {
+export function StorageBackupPanel({ subtitle }: { subtitle: string }) {
   const store = useAccountingStore(useShallow((state) => ({ replaceAll: state.replaceAll })));
   const fileRef = useRef<HTMLInputElement>(null);
   const [snapshots, setSnapshots] = useState<AccountingSnapshotMeta[]>([]);
   const [storageInfo, setStorageInfo] = useState<{ backend: string; payloadSize: number; snapshotCount: number; schemaVersion: number } | null>(null);
   const [candidate, setCandidate] = useState<ImportCandidate | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
   const refresh = async () => {
-    const [items, info] = await Promise.all([
-      listAccountingSnapshots(),
-      getAccountingStorageInfo(),
-    ]);
-    setSnapshots(items);
-    setStorageInfo(info);
+    setLoading(true);
+    setLoadError('');
+    try {
+      const [items, info] = await Promise.all([listAccountingSnapshots(), getAccountingStorageInfo()]);
+      setSnapshots(items);
+      setStorageInfo(info);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'خواندن نسخه‌های پشتیبان انجام نشد.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -92,6 +101,8 @@ export function StorageBackupPanel() {
       anchor.click();
       anchor.remove();
       URL.revokeObjectURL(url);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'دریافت نسخهٔ پشتیبان انجام نشد.', 'error');
     } finally {
       setBusy(false);
     }
@@ -137,6 +148,8 @@ export function StorageBackupPanel() {
         return;
       }
       await refresh();
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'ثبت نسخهٔ پشتیبان انجام نشد.', 'error');
     } finally {
       setBusy(false);
     }
@@ -160,57 +173,48 @@ export function StorageBackupPanel() {
     try {
       await deleteAccountingSnapshot(snapshot.id);
       await refresh();
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'حذف نسخهٔ پشتیبان انجام نشد.', 'error');
     } finally {
       setBusy(false);
     }
   };
 
+  const columns: RecordColumn<AccountingSnapshotMeta>[] = [
+    { id: 'time', title: 'زمان ثبت', sortValue: (item) => item.createdAt,
+      cell: (item) => new Date(item.createdAt).toLocaleString('fa-IR', { timeZone: 'Asia/Tehran' }) },
+    { id: 'reason', title: 'دلیل ثبت', cell: (item) => <Badge>{reasonLabel(item.reason)}</Badge> },
+    { id: 'format', title: 'محتوا', cell: (item) => <Badge className={item.format === 'full' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}>{item.format === 'full' ? 'داده و پیوست' : 'فقط داده'}</Badge> },
+    { id: 'size', title: 'حجم', sortValue: (item) => item.size, cell: (item) => <bdi>{formatBytes(item.size)}</bdi> },
+  ];
   return <>
+    <AppNavbarContent title="تنظیمات" subtitle={subtitle} actions={<>
+      <Button disabled={busy} onClick={() => void exportData()}><ArrowDownToLine data-icon="inline-start" /> دانلود پشتیبان</Button>
+      <Button variant="outline" disabled={busy} onClick={() => fileRef.current?.click()}><ArrowUpFromLine data-icon="inline-start" /> انتخاب فایل بازیابی</Button>
+    </>} />
+    <input ref={fileRef} type="file" className="hidden" accept="application/json,.json,application/zip,.zip" onChange={(event) => void selectImportFile(event.target.files?.[0])} />
+    <div className="grid gap-3 sm:grid-cols-3">
+      <MetricCard size="sm" title="ذخیره‌سازی" value={storageInfo ? 'SQLite' : '—'} icon={Database} rolling={false} tone="info"
+        footer={storageInfo && <bdi className="break-all">{storageInfo.backend}</bdi>} />
+      <MetricCard size="sm" title="نسخهٔ ساختار داده" value={storageInfo ? `v${storageInfo.schemaVersion}` : '—'} rolling={false} />
+      <MetricCard size="sm" title="حجم پایگاه داده" value={storageInfo ? formatBytes(storageInfo.payloadSize) : '—'} rolling={false} tone="purple" />
+    </div>
+    {loadError && <Alert variant="destructive"><AlertDescription>{loadError}</AlertDescription></Alert>}
     <Card>
-      <CardHeader>
-        <div>
-          <CardTitle className="flex items-center gap-2"><Database className="h-5 w-5 text-sky-600" /> ذخیره‌سازی و پشتیبان</CardTitle>
-          <div className="mt-1 text-xs text-slate-500">داده اصلی و Snapshotها در فایل data/accountants.sqlite3 روی دیسک پروژه نگهداری می‌شوند.</div>
+      <CardHeader className="flex-wrap">
+        <div><CardTitle>نسخه‌های ذخیره‌شده روی سرور</CardTitle>
+          <CardDescription>پیش از تغییر داده، سامانه حداکثر هر ۶ ساعت یک نسخهٔ خودکار می‌سازد و تا ۱۵ نسخه نگه می‌دارد.</CardDescription></div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="icon" disabled={busy || loading} onClick={() => void refresh()} aria-label="به‌روزرسانی فهرست پشتیبان"><RefreshCw /></Button>
+          <Button size="sm" disabled={busy || loading} onClick={() => void createSnapshot()}><HardDriveDownload data-icon="inline-start" /> ثبت نسخه روی سرور</Button>
         </div>
       </CardHeader>
-      <CardContent className="space-y-4">
-        <div className="grid gap-3 sm:grid-cols-3">
-          <MetricCard size="sm" title="Backend" value={storageInfo?.backend || '...'} rolling={false} tone="info" />
-          <MetricCard size="sm" title="Schema" value={storageInfo ? `v${storageInfo.schemaVersion}` : '—'} rolling={false} />
-          <MetricCard size="sm" title="حجم داده Persist" value={formatBytes(storageInfo?.payloadSize || 0)} rolling={false} tone="purple" />
-        </div>
-
-        <div className="grid gap-2 sm:grid-cols-2">
-          <Button variant="outline" disabled={busy} onClick={() => void exportData()}><ArrowDownToLine className="h-4 w-4" /> دانلود Backup نسخه‌دار</Button>
-          <Button variant="outline" disabled={busy} onClick={() => fileRef.current?.click()}><ArrowUpFromLine className="h-4 w-4" /> Import و Preview</Button>
-          <input ref={fileRef} type="file" className="hidden" accept="application/json,.json,application/zip,.zip" onChange={(event) => void selectImportFile(event.target.files?.[0])} />
-        </div>
-
-        <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-4">
-          <div>
-            <div className="text-sm font-black">Snapshotهای محلی</div>
-              <div className="mt-1 text-xs text-slate-500">Snapshot خودکار حداکثر هر ۶ ساعت قبل از تغییر بعدی داخل فایل دیتابیس ساخته می‌شود؛ حداکثر ۱۵ نسخه نگهداری می‌شود.</div>
-          </div>
-          <div className="flex gap-2">
-            <Button variant="ghost" size="icon" disabled={busy} onClick={() => void refresh()} title="بروزرسانی"><RefreshCw className="h-4 w-4" /></Button>
-            <Button size="sm" disabled={busy} onClick={() => void createSnapshot()}><HardDriveDownload className="h-4 w-4" /> Snapshot الآن</Button>
-          </div>
-        </div>
-
-        <div className="max-h-72 space-y-2 overflow-auto">
-          {snapshots.map((snapshot) => <div key={snapshot.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 p-3">
-            <div>
-              <div className="flex items-center gap-2"><span className="text-sm font-bold">{new Date(snapshot.createdAt).toLocaleString('fa-IR')}</span><Badge>{reasonLabel(snapshot.reason)}</Badge><Badge className={snapshot.format === 'full' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}>{snapshot.format === 'full' ? 'داده و پیوست' : 'فقط داده'}</Badge></div>
-              <div className="mt-1 text-[11px] text-slate-400">{formatBytes(snapshot.size)}</div>
-            </div>
-            <div className="flex gap-1">
-              <Button variant="outline" size="sm" disabled={busy} onClick={() => void restoreSnapshot(snapshot)}><RotateCcw className="h-4 w-4" /> Restore</Button>
-              <Button variant="ghost" size="icon" className="text-rose-600" disabled={busy} onClick={() => void removeSnapshot(snapshot)}><Trash2 className="h-4 w-4" /></Button>
-            </div>
-          </div>)}
-          {!snapshots.length && <div className="rounded-xl border border-dashed border-slate-200 py-8 text-center text-sm text-slate-400">هنوز Snapshot محلی ایجاد نشده است.</div>}
-        </div>
-      </CardContent>
+      <RecordTable tableId="backup-snapshots" rows={snapshots} rowId={(item) => item.id} columns={columns} loading={loading} minWidth={560}
+        emptyText={loadError ? 'فهرست نسخه‌های پشتیبان در دسترس نیست.' : 'هنوز نسخه‌ای روی سرور ثبت نشده است.'}
+        actions={(snapshot) => <>
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => void restoreSnapshot(snapshot)}><RotateCcw data-icon="inline-start" /> بازیابی</Button>
+          <Button variant="ghost" size="icon" className="text-rose-600" disabled={busy} onClick={() => void removeSnapshot(snapshot)} aria-label="حذف نسخهٔ پشتیبان"><Trash2 /></Button>
+        </>} />
     </Card>
 
     <Dialog open={!!candidate} onOpenChange={(open) => !open && !busy && setCandidate(null)}>

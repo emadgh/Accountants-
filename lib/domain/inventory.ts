@@ -1,4 +1,5 @@
 import {
+  ensureProjectMaterialAccount,
   journalForStockAdjustment
 } from '../accounting';
 import type {
@@ -7,14 +8,17 @@ import type {
 } from '../types';
 import {
   uid as randomUid,
-  todayFa
+  todayFa,
+  normalizeDateKey
 } from '../utils';
 
 import type { DomainContext } from './engine';
 import { MAIN_WAREHOUSE_ID } from './shared';
 import { productKindForInvoice } from './product-kind';
+import { inventoryAvailability } from './quote-reservations';
+import { todayIso } from '../standards';
 
-export function inventoryActions({ set, get, uid = randomUid }: DomainContext): Pick<import('./shared').AccountingState, 'upsertProduct' | 'deleteProduct' | 'addStockAdjustment'> {
+export function inventoryActions({ set, get, uid = randomUid }: DomainContext): Pick<import('./shared').AccountingState, 'upsertProduct' | 'deleteProduct' | 'addStockAdjustment' | 'postProjectMaterial'> {
   return {
     upsertProduct: (product) => {
       const state = get();
@@ -63,6 +67,50 @@ export function inventoryActions({ set, get, uid = randomUid }: DomainContext): 
         return { ok: false, message: 'این کالا/خدمت دارای سابقه سند یا کاردکس است و برای حفظ یکپارچگی سوابق قابل حذف نیست.' };
       }
       set({ products: state.products.filter((product) => product.id !== id) });
+      return { ok: true };
+    },
+
+    postProjectMaterial: (projectId, input) => {
+      const state = get();
+      const project = state.projects.find((item) => item.id === projectId);
+      const product = state.products.find((item) => item.id === input?.productId);
+      if (!input || !project || !product || product.kind !== 'product' || (!input.returnFromMovementId && product.archived)
+        || !Number.isFinite(input.quantity) || input.quantity <= 0.0001 || typeof input.note !== 'string' || !input.note.trim() || typeof input.date !== 'string') {
+        return { ok: false, message: 'پروژه، کالا، مقدار، تاریخ و توضیح معتبر لازم است.' };
+      }
+      const date = normalizeDateKey(input.date);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date || date > todayIso()
+        || state.stockMovements.some((item) => item.productId === product.id && item.date !== 'ابتدای دوره' && normalizeDateKey(item.date) > date)) {
+        return { ok: false, message: 'تاریخ مصرف یا برگشت باید از آخرین گردش کالا تا امروز باشد.' };
+      }
+      const original = input.returnFromMovementId && state.stockMovements.find((item) => item.id === input.returnFromMovementId
+        && item.action === 'project-consumption' && item.projectId === projectId && item.productId === product.id);
+      const average = Number(product.averageCost ?? product.buyPrice ?? 0);
+      let quantity = -input.quantity;
+      let unitCost = average;
+      if (input.returnFromMovementId) {
+        const alreadyReturned = state.stockMovements.filter((item) => item.returnFromMovementId === input.returnFromMovementId).reduce((sum, item) => sum + item.quantity, 0);
+        if (!original || input.quantity > -original.quantity - alreadyReturned + 0.0001) {
+          return { ok: false, message: 'مقدار برگشت بیشتر از مصرف ثبت‌شده است.' };
+        }
+        quantity = input.quantity;
+        unitCost = original.unitCost;
+      } else if (input.quantity > inventoryAvailability(state, product.id).available + 0.0001) {
+        return { ok: false, message: 'موجودی آزاد کالا برای مصرف کافی نیست.' };
+      }
+      const balanceAfter = Math.max(0, product.stock + quantity);
+      const averageCostAfter = balanceAfter > 0.0001 ? (product.stock * average + quantity * unitCost) / balanceAfter : 0;
+      const id = uid('stock');
+      const movement: StockMovement = {
+        id, productId: product.id, warehouseId: MAIN_WAREHOUSE_ID, date, createdAt: new Date().toISOString(),
+        quantity, unitCost, balanceAfter, averageCostAfter, projectId, type: 'adjustment', sourceType: 'adjustment', sourceId: id,
+        action: original ? 'project-material-return' : 'project-consumption',
+        sourceReference: project.title, note: input.note.trim(), ...(original ? { returnFromMovementId: original.id } : {}),
+      };
+      const accounts = ensureProjectMaterialAccount(state.accounts);
+      set({ accounts, stockMovements: [...state.stockMovements, movement],
+        products: state.products.map((item) => item.id === product.id ? { ...item, stock: balanceAfter, averageCost: averageCostAfter } : item),
+        journalEntries: [...state.journalEntries, ...journalForStockAdjustment(movement, accounts)] });
       return { ok: true };
     },
 

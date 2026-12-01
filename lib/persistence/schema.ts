@@ -1,4 +1,4 @@
-export const SQLITE_SCHEMA_VERSION = 4;
+export const SQLITE_SCHEMA_VERSION = 5;
 
 export const SQLITE_SCHEMA_SQL = `
 PRAGMA foreign_keys = ON;
@@ -291,6 +291,14 @@ export const SQLITE_MIGRATIONS: SqliteMigration[] = [
         created_at TEXT NOT NULL
       );
       CREATE INDEX idx_accounting_commands_created_at ON accounting_commands(created_at);
+    `,
+  },
+  {
+    version: 5,
+    name: 'accounting-command-audit',
+    sql: `
+      ALTER TABLE accounting_commands ADD COLUMN audit_actions TEXT;
+      CREATE INDEX idx_accounting_commands_audit_revision ON accounting_commands(revision) WHERE audit_actions IS NOT NULL;
     `,
   },
 ];

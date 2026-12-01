@@ -10,6 +10,7 @@ import {
   uid
 } from '../utils';
 import { productKindForInvoice } from './product-kind';
+import { invoicePostingParts } from './invoice-posting';
 
 export const MAIN_WAREHOUSE_ID = 'main';
 
@@ -63,6 +64,8 @@ export function applyInvoiceInventory(
 ): InventoryApplyResult {
   const nextProducts = normalizeProducts(products);
   const nextMovements = [...stockMovements];
+  const purchaseParts = invoice.kind === 'purchase' && invoice.postingVersion === 2
+    ? new Map(invoicePostingParts(invoice).rows.map((row) => [row.item.id, row.cost])) : undefined;
 
   for (const item of invoice.items) {
     if (!item.productId) continue;
@@ -90,16 +93,22 @@ export function applyInvoiceInventory(
     let newAverage = currentAverage;
 
     if (invoice.kind === 'purchase') {
-      unitCost = Math.max(0, Number(item.unitPrice || 0));
+      const original = direction === -1 && purchaseParts ? stockMovements.findLast((movement) =>
+        movement.sourceType === 'invoice' && movement.sourceId === invoice.id && movement.sourceLineId === item.id && movement.type === 'purchase') : undefined;
+      unitCost = purchaseParts ? original?.unitCost ?? (purchaseParts.get(item.id) ?? 0) / item.qty : Math.max(0, Number(item.unitPrice || 0));
       const newValue = currentStock * currentAverage + quantity * unitCost;
+      if (purchaseParts && direction === -1 && (newValue < -0.01 || (newStock <= 0.0001 && Math.abs(newValue) > 0.01))) {
+        return { ok: false, message: 'برگشت خرید ارزش موجودی «' + product.name + '» را ناسازگار می‌کند. گردش‌های بعدی را بررسی کنید.', products, stockMovements };
+      }
       newAverage = newStock > 0.0001 ? Math.max(0, newValue / newStock) : 0;
-      if (direction === 1) product.buyPrice = unitCost;
+      if (direction === 1) product.buyPrice = Number(item.unitPrice || 0);
     } else if (direction === -1) {
       const originalSale = [...nextMovements].reverse().find(
         (movement) =>
           movement.sourceType === 'invoice' &&
           movement.sourceId === invoice.id &&
           movement.productId === product.id &&
+          (!movement.sourceLineId || movement.sourceLineId === item.id) &&
           movement.type === 'sale' &&
           movement.quantity < 0
       );
@@ -128,6 +137,7 @@ export function applyInvoiceInventory(
       sourceId: invoice.id,
       sourceReference: invoice.number,
       sourceKind: invoice.kind,
+      sourceLineId: item.id,
       note: action === 'revision-reversal'
         ? 'برگشت اثر نسخه قبلی فاکتور'
         : action === 'void-reversal'
@@ -181,6 +191,7 @@ export function applyReturnInventory(
           movement.sourceType === 'return' &&
           movement.sourceId === document.id &&
           movement.productId === product.id &&
+          (!movement.sourceLineId || movement.sourceLineId === item.id) &&
           (movement.type === 'sale-return' || movement.type === 'purchase-return')
       );
       unitCost = Number(originalReturnMovement?.unitCost ?? currentAverage);
@@ -190,15 +201,19 @@ export function applyReturnInventory(
           movement.sourceType === 'invoice' &&
           movement.sourceId === originalInvoice.id &&
           movement.productId === product.id &&
+          (!movement.sourceLineId || movement.sourceLineId === item.originalItemId) &&
           movement.type === 'sale'
       );
       unitCost = Number(originalSaleMovement?.unitCost ?? currentAverage);
-    } else {
+    } else if (originalInvoice.postingVersion !== 2) {
       const originalItem = originalInvoice.items.find((source) => source.id === item.originalItemId);
       unitCost = Number(originalItem?.unitPrice ?? item.unitPrice ?? currentAverage);
     }
 
     const newValue = currentStock * currentAverage + quantity * unitCost;
+    if (originalInvoice.postingVersion === 2 && (newValue < -0.01 || (newStock <= 0.0001 && Math.abs(newValue) > 0.01))) {
+      return { ok: false, message: 'مرجوعی ارزش موجودی «' + product.name + '» را ناسازگار می‌کند. گردش‌های بعدی را بررسی کنید.', products, stockMovements };
+    }
     const newAverage = newStock > 0.0001 ? Math.max(0, newValue / newStock) : 0;
     product.stock = Math.abs(newStock) < 0.0001 ? 0 : newStock;
     product.averageCost = newAverage;
@@ -220,6 +235,7 @@ export function applyReturnInventory(
       sourceId: document.id,
       sourceReference: document.number,
       sourceKind: document.kind,
+      sourceLineId: item.id,
       note: direction === -1 ? 'برگشت اثر سند مرجوعی باطل‌شده' : 'مرجوعی مرتبط با فاکتور ' + originalInvoice.number,
     });
   }

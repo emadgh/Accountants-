@@ -4,10 +4,13 @@ import type { CustomerLedgerEntry, InvoiceKind, StockMovement } from '@/lib/type
 export { VIEW_PATHS } from '@/lib/app-features';
 import { VIEW_PATHS } from '@/lib/app-features';
 
+export const PROJECT_DETAIL_PATH = '/projects/detail';
+
 export function getViewForPathname(pathname: string, query = ''): ViewKey {
   const normalizedPath = pathname === '/' ? '/' : pathname.replace(/\/+$/, '');
   if (normalizedPath === '/documents') return new URLSearchParams(query).get('kind') === 'purchase' ? 'purchases' : 'sales';
   if (normalizedPath === '/sales/installments') return 'sales';
+  if (normalizedPath === PROJECT_DETAIL_PATH) return 'projects';
   return (Object.entries(VIEW_PATHS).find(([, path]) => path === normalizedPath)?.[0] as ViewKey | undefined)
     || 'dashboard';
 }
@@ -20,10 +23,19 @@ export function buildViewHref(
     customerId?: string | null;
     checkId?: string | null;
     projectId?: string | null;
+    milestoneId?: string;
     quoteId?: string | null;
     recordId?: string | null;
+    allocateId?: string;
+    newPayment?: 'receipt' | 'payment';
+    tab?: 'sales';
+    kind?: InvoiceKind;
+    from?: string;
+    to?: string;
+    type?: string;
   } = {}
 ) {
+  if (view === 'projects') return projectHref(details.projectId);
   const params = new URLSearchParams();
   if (view === 'sales' || view === 'purchases') params.set('kind', view === 'sales' ? 'sale' : 'purchase');
 
@@ -31,14 +43,36 @@ export function buildViewHref(
     params.set('invoiceId', details.invoiceId);
     params.set('mode', details.invoiceMode || 'view');
   }
-  if ((view === 'sale-new' || view === 'purchase-new' || view === 'quotes' || view === 'projects' || view === 'sales' || view === 'purchases') && details.projectId) params.set('projectId', details.projectId);
+  if ((view === 'sale-new' || view === 'purchase-new' || view === 'quotes' || view === 'sales' || view === 'purchases' || view === 'payments') && details.projectId) params.set('projectId', details.projectId);
+  if (view === 'sale-new' && details.milestoneId) params.set('milestoneId', details.milestoneId);
   if (view === 'quotes' && details.quoteId) params.set('quoteId', details.quoteId);
-  if (view === 'ledger' && details.customerId) params.set('customerId', details.customerId);
+  if (['ledger', 'sale-new', 'purchase-new', 'payments'].includes(view) && details.customerId) params.set('customerId', details.customerId);
   if (view === 'checks' && details.checkId) params.set('checkId', details.checkId);
   if (details.recordId && ['products', 'inventory', 'payments', 'returns'].includes(view)) params.set('recordId', details.recordId);
+  if (view === 'payments' && details.allocateId) params.set('allocateId', details.allocateId);
+  if (view === 'payments' && details.newPayment) params.set('new', details.newPayment);
+  if (view === 'ledger') {
+    for (const key of ['from', 'to', 'type'] as const) {
+      if (details[key]) params.set(key, details[key]);
+    }
+  }
+  if (view === 'reports') {
+    for (const key of ['tab', 'kind', 'from', 'to'] as const) {
+      if (details[key]) params.set(key, details[key]);
+    }
+  }
 
   const query = params.toString();
   return `${view === 'sales' || view === 'purchases' ? '/documents' : VIEW_PATHS[view]}${query ? `?${query}` : ''}`;
+}
+
+export function projectHref(projectId?: string | null, filters?: { q?: string; status?: string }) {
+  const params = new URLSearchParams();
+  if (projectId) params.set('projectId', projectId);
+  if (filters?.q) params.set('q', filters.q);
+  if (filters?.status && filters.status !== 'all') params.set('status', filters.status);
+  const query = params.toString();
+  return (projectId ? PROJECT_DETAIL_PATH : VIEW_PATHS.projects) + (query ? '?' + query : '');
 }
 
 export function invoiceViewHref(id: string, kind: InvoiceKind) {
@@ -51,7 +85,7 @@ export function installmentHref(invoiceId: string, installmentId?: string) {
   return '/sales/installments?' + params;
 }
 
-const invoiceOrigins = new Set(['/','/documents','/reports','/ledger','/projects','/quotes','/returns','/payments','/inventory','/receivables','/accounting']);
+const invoiceOrigins = new Set(['/','/documents','/reports','/ledger','/projects',PROJECT_DETAIL_PATH,'/quotes','/returns','/payments','/inventory','/receivables','/accounting']);
 
 export function invoiceReturnHref(value: string | null) {
   if (!value?.startsWith('/') || value.startsWith('//') || value.includes('\\')) return;
@@ -67,7 +101,9 @@ export function withInvoiceReturn(href: string, value: string) {
 
 export function invoiceBackLabel(origin?: string) {
   if (origin?.split('?')[0] === '/reports') return 'بازگشت به گزارش';
+  if (origin?.split('?')[0] === '/receivables') return 'بازگشت به مطالبات';
   if (origin?.split('?')[0] === '/documents') return 'بازگشت به فهرست';
+  if (origin?.split('?')[0] === PROJECT_DETAIL_PATH) return 'بازگشت به پروژه';
   return 'بازگشت';
 }
 
@@ -83,6 +119,7 @@ export function ledgerSourceHref(entry: CustomerLedgerEntry) {
 }
 
 export function stockSourceHref(movement: StockMovement) {
+  if (movement.projectId) return buildViewHref('projects', { projectId: movement.projectId });
   if (movement.sourceType === 'return') return buildViewHref('returns', { recordId: movement.sourceId });
   if (movement.sourceType === 'invoice') {
     const kind = movement.sourceKind ?? movement.type;

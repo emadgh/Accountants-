@@ -2,7 +2,14 @@
 import { AccountingRecoveryNotice } from '@/components/accounting-recovery-notice';
 import { useShallow } from 'zustand/react/shallow';
 
-import { DataTable } from '@/components/ui/data-table';
+import { DataTable, EmptyRow } from '@/components/ui/data-table';
+import { FilterChoices, FilterSearch, TableToolbar } from '@/components/ui/table-toolbar';
+import { RecordTable, type RecordColumn } from '@/components/ui/record-table';
+import { FinancialStatementsView } from '@/components/financial-statements-view';
+import { BankReconciliationView } from '@/components/bank-reconciliation-view';
+import { AccountingAuditView } from '@/components/accounting-audit-view';
+import { RecurringTransactionsView } from '@/components/recurring-transactions-view';
+import { useUrlValue } from '@/hooks/use-url-value';
 import { RecordAction, RecordRow } from '@/components/ui/record-row';
 import { RecordDetailsDialog } from '@/components/ui/record-details-dialog';
 import { buildViewHref, invoiceViewHref } from '@/components/app-routes';
@@ -14,21 +21,23 @@ import { Button } from '@/components/ui/button';
 import { Card,CardHeader,CardTitle } from '@/components/ui/card';
 import { Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle } from '@/components/ui/dialog';
 import { Field } from '@/components/ui/field';
-import { Input } from '@/components/ui/input';
+import { Input, Select } from '@/components/ui/input';
 import { MetricCard } from '@/components/ui/metric-card';
 import { usePersistedAction } from '@/hooks/use-persisted-action';
 import { accountBalance,isBalancedJournal,journalTotals,systemAccountId } from '@/lib/accounting';
+import { settlementKind } from '@/lib/domain/settlement-accounts';
 import { confirmDialog,notify,promptDialog } from '@/lib/feedback';
 import { persistOperation } from '@/lib/operation-result';
 import { formatPersianDate,todayIso } from '@/lib/standards';
 import { useAccountingStore } from '@/lib/store';
 import type { Account,AccountType,JournalEntry,MoneyTransaction } from '@/lib/types';
-import { money,uid } from '@/lib/utils';
-import { Ban,BookOpenCheck,Landmark,Plus,Scale,WalletCards } from 'lucide-react';
+import { money,normalizeDateKey,uid } from '@/lib/utils';
+import { Ban,BookOpenCheck,History,Landmark,Plus,Repeat,Scale,Trash2,WalletCards } from 'lucide-react';
 import { useMemo,useState } from 'react';
 
-type Tab = 'accounts' | 'journal' | 'money';
+type Tab = 'accounts' | 'journal' | 'money' | 'statements' | 'reconciliation' | 'recurring' | 'audit';
 type Detail = { kind: 'account' | 'journal' | 'money'; id: string };
+const moneyLabels: Record<MoneyTransaction['kind'], string> = { income: 'درآمد', expense: 'هزینه', transfer: 'انتقال داخلی' };
 
 export function AccountingCoreView() {
   const submission = usePersistedAction();
@@ -42,17 +51,18 @@ export function AccountingCoreView() {
     addMoneyTransaction,
     voidMoneyTransaction, } = useAccountingStore(useShallow((state) => ({ accounts: state.accounts, journalEntries: state.journalEntries, moneyTransactions: state.moneyTransactions, invoices: state.invoices, settings: state.settings, upsertAccount: state.upsertAccount, deleteAccount: state.deleteAccount, addMoneyTransaction: state.addMoneyTransaction, voidMoneyTransaction: state.voidMoneyTransaction })));
 
-  const [tab, setTab] = useState<Tab>('accounts');
+  const [tab, setTab] = useUrlValue<Tab>('tab', 'accounts', (value) => value === 'journal' || value === 'money' || value === 'statements' || value === 'reconciliation' || value === 'recurring' || value === 'audit' ? value : 'accounts');
+  const [accountsQuery, setAccountsQuery] = useUrlValue<string>('accountsQuery', '');
+  const [transactionsQuery, setTransactionsQuery] = useUrlValue<string>('transactionsQuery', '');
   const [detail, setDetail] = useState<Detail | null>(null);
   const [accountOpen, setAccountOpen] = useState(false);
   const [accountDraft, setAccountDraft] = useState<Account>(() => blankAccount());
   const [moneyOpen, setMoneyOpen] = useState(false);
+  const [creatingRecurring, setCreatingRecurring] = useState(false);
   const [moneyDraft, setMoneyDraft] = useState<MoneyTransaction>(() => blankMoney(accounts));
 
   const activeAccounts = accounts.filter((account) => account.active);
-  const settlementAccounts = activeAccounts.filter(
-    (account) => account.type === 'asset' && (account.systemKey === 'cash' || account.systemKey === 'bank')
-  );
+  const settlementAccounts = activeAccounts.filter((account) => settlementKind(account));
   const incomeAccounts = activeAccounts.filter((account) => account.type === 'revenue');
   const expenseAccounts = activeAccounts.filter((account) => account.type === 'expense');
 
@@ -89,9 +99,9 @@ export function AccountingCoreView() {
 
   const saveAccount = async () => { await submission.run(() => upsertAccount(accountDraft), () => setAccountOpen(false)); };
 
-  const startMoney = (kind: 'income' | 'expense') => {
+  const startMoney = (kind: MoneyTransaction['kind']) => {
     const settlementAccountId = settlementAccounts[0]?.id || systemAccountId(accounts, 'cash');
-    const categoryAccountId = kind === 'income'
+    const categoryAccountId = kind === 'transfer' ? settlementAccounts.find((account) => account.id !== settlementAccountId)?.id || '' : kind === 'income'
       ? incomeAccounts.find((account) => account.systemKey === 'other-income')?.id || incomeAccounts[0]?.id || ''
       : expenseAccounts.find((account) => account.systemKey === 'general-expense')?.id || expenseAccounts[0]?.id || '';
     setMoneyDraft({
@@ -107,7 +117,7 @@ export function AccountingCoreView() {
     const settlement = accounts.find((account) => account.id === moneyDraft.settlementAccountId);
     const category = accounts.find((account) => account.id === moneyDraft.categoryAccountId);
     const approved = await confirmDialog(
-      `ثبت نهایی ${moneyDraft.kind === 'income' ? 'درآمد' : 'هزینه'} «${moneyDraft.description || 'بدون شرح'}» به مبلغ ${money(moneyDraft.amount)} ${settings.currency} انجام می‌شود و سند روزنامه آن قطعی خواهد شد. حساب صندوق/بانک: ${settlement?.name || '—'} · حساب ${moneyDraft.kind === 'income' ? 'درآمد' : 'هزینه'}: ${category?.name || '—'}. ادامه می‌دهید؟`,
+      `ثبت نهایی ${moneyLabels[moneyDraft.kind]} «${moneyDraft.description || 'بدون شرح'}» به مبلغ ${money(moneyDraft.amount)} ${settings.currency}. حساب ${moneyDraft.kind === 'transfer' ? 'مبدأ' : 'تسویه'} ${settlement?.name || '—'} · حساب ${moneyDraft.kind === 'transfer' ? 'مقصد' : 'سرفصل'} ${category?.name || '—'}. ادامه می‌دهید؟`,
       { title: 'تأیید ثبت قطعی', confirmLabel: 'ثبت قطعی و تراز' }
     );
     if (!approved) return;
@@ -121,54 +131,85 @@ export function AccountingCoreView() {
     if (!result.ok) notify(result.message || 'ابطال انجام نشد.', 'error');
   };
 
+  const matching = (value: string, query: string) => value.toLocaleLowerCase('fa').includes(query.trim().toLocaleLowerCase('fa'));
+  const openAccount = (id: string) => setDetail({ kind: 'account', id });
+  const openMoney = (id: string) => setDetail({ kind: 'money', id });
+  const accountNames = new Map(accounts.map((account) => [account.id, account.name]));
+  const accountColumns: RecordColumn<typeof trialBalance[number]>[] = [
+    { id: 'code', title: 'کد', sortValue: ({ account }) => account.code, cell: ({ account }) => <bdi>{account.code}</bdi> },
+    { id: 'name', title: 'نام حساب', sortValue: ({ account }) => account.name, cell: ({ account }) => <RecordAction onOpen={() => openAccount(account.id)}>{account.name}</RecordAction> },
+    { id: 'group', title: 'گروه', sortValue: ({ account }) => accountTypeLabel(account.type), cell: ({ account }) => accountTypeLabel(account.type) },
+    { id: 'nature', title: 'ماهیت', cell: ({ account }) => account.normalBalance === 'debit' ? 'بدهکار' : 'بستانکار' },
+    { id: 'balance', title: 'مانده', sortValue: ({ balance }) => balance, className: 'whitespace-nowrap',
+      cell: ({ balance }) => <b className={balance < 0 ? 'text-rose-700' : undefined}><bdi>{money(Math.abs(balance), 4)} {settings.currency}</bdi>{balance < 0 ? ' خلاف ماهیت' : ''}</b> },
+    { id: 'type', title: 'نوع', cell: ({ account }) => account.systemKey ? <Badge className="bg-sky-50 text-sky-700">سیستمی</Badge> : <Badge>تعریف کاربر</Badge> },
+  ];
+  const transactionColumns: RecordColumn<MoneyTransaction>[] = [
+    { id: 'date', title: 'تاریخ', sortValue: ({ date }) => normalizeDateKey(date), cell: ({ date }) => formatPersianDate(date) },
+    { id: 'kind', title: 'نوع', sortValue: ({ kind }) => moneyLabels[kind], cell: ({ kind }) => <Badge className={kind === 'income' ? 'bg-emerald-50 text-emerald-700' : kind === 'expense' ? 'bg-rose-50 text-rose-700' : 'bg-sky-50 text-sky-700'}>{moneyLabels[kind]}</Badge> },
+    { id: 'description', title: 'شرح', sortValue: ({ description }) => description, cell: (item) => <>
+      <RecordAction onOpen={() => openMoney(item.id)}>{item.description}</RecordAction>
+      {item.reference && <p className="text-xs text-slate-500">{item.reference}</p>}
+    </> },
+    { id: 'settlement', title: 'حساب تسویه', cell: ({ settlementAccountId }) => accountNames.get(settlementAccountId) || '—' },
+    { id: 'category', title: 'دستهٔ حساب', cell: ({ categoryAccountId }) => accountNames.get(categoryAccountId) || '—' },
+    { id: 'amount', title: 'مبلغ', sortValue: ({ amount }) => amount, className: 'whitespace-nowrap font-bold', cell: ({ amount }) => <bdi>{money(amount, 4)} {settings.currency}</bdi> },
+    { id: 'status', title: 'وضعیت', cell: ({ status }) => status === 'final' ? <Badge className="bg-emerald-50 text-emerald-700">قطعی</Badge> : <Badge className="bg-rose-50 text-rose-700">باطل</Badge> },
+  ];
+
   return <div className="space-y-5">
     <AppNavbarContent
       title="حسابداری دوبل"
       subtitle="کدینگ حساب‌ها، دفتر روزنامه تراز و درآمد/هزینه مستقل"
       actions={<>
-        <Button variant={tab === 'accounts' ? 'default' : 'outline'} onClick={() => setTab('accounts')}><Landmark className="h-4 w-4" /> حساب‌ها</Button>
-        <Button variant={tab === 'journal' ? 'default' : 'outline'} onClick={() => setTab('journal')}><BookOpenCheck className="h-4 w-4" /> دفتر روزنامه</Button>
-        <Button variant={tab === 'money' ? 'default' : 'outline'} onClick={() => setTab('money')}><WalletCards className="h-4 w-4" /> درآمد / هزینه</Button>
         {tab === 'accounts' && <Button onClick={startAccount}><Plus className="h-4 w-4" /> حساب جدید</Button>}
         {tab === 'money' && <>
           <Button onClick={() => startMoney('income')}><Plus className="h-4 w-4" /> ثبت درآمد</Button>
           <Button variant="outline" onClick={() => startMoney('expense')}><Plus className="h-4 w-4" /> ثبت هزینه</Button>
+          <Button variant="outline" onClick={() => startMoney('transfer')}><Plus className="h-4 w-4" /> انتقال وجه</Button>
         </>}
+        {tab === 'recurring' && <Button variant={creatingRecurring ? 'outline' : 'default'} onClick={() => setCreatingRecurring((open) => !open)}>
+          {!creatingRecurring && <Plus data-icon="inline-start" />} {creatingRecurring ? 'بستن فرم الگو' : 'الگوی جدید'}
+        </Button>}
       </>}
     />
+    <Card><TableToolbar choices={<FilterChoices label="بخش حسابداری دوبل" value={tab} onChange={(value) => { setTab(value); setCreatingRecurring(false); }} options={[
+      { value: 'accounts', label: <><Landmark /> حساب‌ها</> },
+      { value: 'journal', label: <><BookOpenCheck /> دفتر روزنامه</> },
+      { value: 'money', label: <><WalletCards /> تراکنش‌ها</> },
+      { value: 'statements', label: <><Scale /> گزارش‌های دوره‌ای</> },
+      { value: 'reconciliation', label: <><Landmark /> مغایرت‌گیری بانک</> },
+      { value: 'audit', label: <><History /> تاریخچهٔ عملیات</> },
+      { value: 'recurring', label: <><Repeat /> تراکنش تکرارشونده</> },
+    ]} />} /></Card>
 
-    <div className="grid gap-4 sm:grid-cols-3">
+    {(tab === 'accounts' || tab === 'journal') && <div className="grid gap-4 sm:grid-cols-3">
       <MetricCard title="تعداد ثبت‌های روزنامه" value={journalEntries.length} />
       <MetricCard title="گردش بدهکار" value={debitTotal} unit={settings.currency} tone="info" />
       <MetricCard title="کنترل تراز" value={allBalanced && Math.abs(debitTotal - creditTotal) < 0.01 ? 'تراز' : 'نیاز به بررسی'} tone={allBalanced && Math.abs(debitTotal - creditTotal) < 0.01 ? 'success' : 'danger'} rolling={false} />
-    </div>
+    </div>}
 
     {tab === 'accounts' && <Card>
       <CardHeader className="flex-wrap">
         <div>
-          <CardTitle>Chart of Accounts</CardTitle>
-          <div className="mt-1 text-xs text-slate-500">مانده‌ها مستقیماً از Journal محاسبه می‌شوند.</div>
+          <CardTitle>سرفصل حساب‌ها</CardTitle>
+          <div className="mt-1 text-xs text-slate-500">ماندهٔ حساب‌ها از ثبت‌های دفتر روزنامه محاسبه می‌شود.</div>
         </div>
       </CardHeader>
-      <div className="table-wrap"><DataTable className="data-table min-w-[860px]">
-        <thead><tr><th>کد</th><th>نام حساب</th><th>گروه</th><th>ماهیت</th><th>مانده</th><th>نوع</th><th>عملیات</th></tr></thead>
-        <tbody>
-          {trialBalance.map(({ account, balance }) => <RecordRow key={account.id} onOpen={() => setDetail({ kind: 'account', id: account.id })}>
-            <td className="font-bold">{account.code}</td>
-            <td><RecordAction onOpen={() => setDetail({ kind: 'account', id: account.id })}>{account.name}</RecordAction></td>
-            <td>{accountTypeLabel(account.type)}</td>
-            <td>{account.normalBalance === 'debit' ? 'بدهکار' : 'بستانکار'}</td>
-            <td className={balance < 0 ? 'font-black text-rose-700' : 'font-black'}>{money(Math.abs(balance))} {settings.currency}{balance < 0 ? ' خلاف ماهیت' : ''}</td>
-            <td>{account.systemKey ? <Badge className="bg-sky-50 text-sky-700">سیستمی</Badge> : <Badge>تعریف کاربر</Badge>}</td>
-            <td>{!account.systemKey ? <Button variant="ghost" size="sm" className="text-rose-600" onClick={async () => { if (!(await confirmDialog('حساب حذف شود؟', { title: 'حذف حساب', confirmLabel: 'حذف', danger: true }))) return; const result = deleteAccount(account.id); if (!result.ok) notify(result.message || 'حذف حساب انجام نشد.', 'error'); }}>حذف</Button> : '—'}</td>
-          </RecordRow>)}
-        </tbody>
-      </DataTable></div>
+      <TableToolbar><FilterSearch value={accountsQuery} onChange={setAccountsQuery} placeholder="جست‌وجوی کد یا نام حساب" /></TableToolbar>
+      <RecordTable tableId="accounting-accounts" rows={trialBalance.filter(({ account }) => matching(account.code + ' ' + account.name, accountsQuery))}
+        columns={accountColumns} rowId={({ account }) => account.id} minWidth={710} resetKey={accountsQuery}
+        onOpenRow={({ account }) => openAccount(account.id)} actions={({ account }) => !account.systemKey &&
+          <Button variant="ghost" size="icon" className="text-rose-600" aria-label={'حذف حساب ' + account.name} onClick={async () => {
+            if (!await confirmDialog('حساب حذف شود؟', { title: 'حذف حساب', confirmLabel: 'حذف', danger: true })) return;
+            const result = await persistOperation(() => deleteAccount(account.id));
+            if (!result.ok) notify(result.message || 'حذف حساب انجام نشد.', 'error');
+          }}><Trash2 className="size-4" /></Button>} />
     </Card>}
 
     {tab === 'journal' && <Card>
       <CardHeader><div><CardTitle>دفتر روزنامه</CardTitle><div className="mt-1 text-xs text-slate-500">هر ثبت دارای منبع عملیاتی و کنترل Debit = Credit است.</div></div></CardHeader>
-      <div className="table-wrap"><DataTable className="data-table min-w-[1000px]">
+      <DataTable minWidth={1000}>
         <thead><tr><th>تاریخ</th><th>شرح / منبع</th><th>حساب</th><th>بدهکار</th><th>بستانکار</th><th>وضعیت</th></tr></thead>
         <tbody>
           {journalEntries.slice().reverse().flatMap((entry) => {
@@ -185,35 +226,22 @@ export function AccountingCoreView() {
               </RecordRow>;
             });
           })}
-          {!journalEntries.length && <tr><td colSpan={6} className="!py-14 text-center text-slate-400">ثبت روزنامه‌ای وجود ندارد.</td></tr>}
+          {!journalEntries.length && <EmptyRow cols={6} text="ثبت روزنامه‌ای وجود ندارد." />}
         </tbody>
-      </DataTable></div>
+      </DataTable>
     </Card>}
 
-    {tab === 'money' && <div className="space-y-4">
-      <Card>
-        <CardHeader><div><CardTitle>درآمد و هزینه مستقل</CardTitle><div className="mt-1 text-xs text-slate-500">هر تراکنش همزمان یک JournalEntry تراز ایجاد می‌کند.</div></div></CardHeader>
-        <div className="table-wrap"><DataTable className="data-table min-w-[900px]">
-          <thead><tr><th>تاریخ</th><th>نوع</th><th>شرح</th><th>حساب تسویه</th><th>دسته حساب</th><th>مبلغ</th><th>وضعیت</th><th>عملیات</th></tr></thead>
-          <tbody>
-            {moneyTransactions.map((transaction) => {
-              const settlement = accounts.find((account) => account.id === transaction.settlementAccountId);
-              const category = accounts.find((account) => account.id === transaction.categoryAccountId);
-              return <RecordRow key={transaction.id} onOpen={() => setDetail({ kind: 'money', id: transaction.id })}>
-                <td>{formatPersianDate(transaction.date)}</td>
-                <td>{transaction.kind === 'income' ? <Badge className="bg-emerald-50 text-emerald-700">درآمد</Badge> : <Badge className="bg-rose-50 text-rose-700">هزینه</Badge>}</td>
-                <td><RecordAction onOpen={() => setDetail({ kind: 'money', id: transaction.id })}>{transaction.description}</RecordAction>{transaction.reference && <div className="mt-1 text-[10px] text-slate-500">{transaction.reference}</div>}</td>
-                <td>{settlement?.name || '—'}</td><td>{category?.name || '—'}</td>
-                <td className="font-black">{money(transaction.amount)} {settings.currency}</td>
-                <td>{transaction.status === 'final' ? <Badge className="bg-emerald-50 text-emerald-700">قطعی</Badge> : <Badge className="bg-rose-50 text-rose-700">باطل</Badge>}</td>
-                <td>{transaction.status === 'final' ? <Button variant="danger" size="sm" onClick={() => voidMoney(transaction)}><Ban className="h-4 w-4" /> ابطال</Button> : '—'}</td>
-              </RecordRow>;
-            })}
-            {!moneyTransactions.length && <tr><td colSpan={8} className="!py-14 text-center text-slate-400">تراکنش مستقلی ثبت نشده است.</td></tr>}
-          </tbody>
-        </DataTable></div>
-      </Card>
-    </div>}
+    {tab === 'statements' && <FinancialStatementsView onOpenJournal={(id) => setDetail({ kind: 'journal', id })} />}
+    {tab === 'reconciliation' && <BankReconciliationView onOpenJournal={(id) => setDetail({ kind: 'journal', id })} />}
+    {tab === 'audit' && <AccountingAuditView />}
+    {tab === 'recurring' && <RecurringTransactionsView creating={creatingRecurring} onClose={() => setCreatingRecurring(false)} />}
+    {tab === 'money' && <Card>
+      <TableToolbar><FilterSearch value={transactionsQuery} onChange={setTransactionsQuery} placeholder="جست‌وجوی شرح یا مرجع تراکنش" /></TableToolbar>
+      <RecordTable tableId="accounting-transactions" rows={moneyTransactions.filter((item) => matching(item.description + ' ' + (item.reference || ''), transactionsQuery))}
+        columns={transactionColumns} rowId={(item) => item.id} minWidth={840} resetKey={transactionsQuery}
+        emptyText="تراکنشی مطابق جست‌وجو پیدا نشد." onOpenRow={(item) => openMoney(item.id)}
+        actions={(item) => item.status === 'final' && <Button variant="danger" size="sm" onClick={() => void voidMoney(item)}><Ban data-icon="inline-start" /> ابطال</Button>} />
+    </Card>}
 
     <RecordDetailsDialog
       open={!!(accountDetail || journalDetail || moneyDetail)}
@@ -239,7 +267,7 @@ export function AccountingCoreView() {
         { label: 'پروژه', value: moneyDetail.projectId ? <RecordAction href={buildViewHref('projects', { projectId: moneyDetail.projectId })}>نمایش پروژه</RecordAction> : undefined },
       ] : []}
     >
-      {journalDetail && <div className="table-wrap"><DataTable className="data-table">
+      {journalDetail && <DataTable>
         <thead><tr><th>حساب</th><th>بدهکار</th><th>بستانکار</th></tr></thead>
         <tbody>{journalDetail.lines.map((line) => {
           const account = accounts.find((item) => item.id === line.accountId);
@@ -248,7 +276,7 @@ export function AccountingCoreView() {
             <td>{money(line.debit)}</td><td>{money(line.credit)}</td>
           </tr>;
         })}</tbody>
-      </DataTable></div>}
+      </DataTable>}
     </RecordDetailsDialog>
     <Dialog open={accountOpen} onOpenChange={setAccountOpen}>
       <DialogContent>
@@ -256,8 +284,12 @@ export function AccountingCoreView() {
         <div className="grid gap-3 sm:grid-cols-2">{submission.error && <p role="alert" className="text-sm text-rose-600 sm:col-span-2">{submission.error}</p>}
           <Field label="کد حساب"><Input value={accountDraft.code} onChange={(event) => setAccountDraft({ ...accountDraft, code: event.target.value })} /></Field>
           <Field label="نام حساب"><Input value={accountDraft.name} onChange={(event) => setAccountDraft({ ...accountDraft, name: event.target.value })} /></Field>
-          <Field label="گروه"><select className="h-10 w-full rounded-xl border border-slate-200 px-3" value={accountDraft.type} onChange={(event) => { const type = event.target.value as AccountType; setAccountDraft({ ...accountDraft, type, normalBalance: type === 'asset' || type === 'expense' ? 'debit' : 'credit' }); }}><option value="asset">دارایی</option><option value="liability">بدهی</option><option value="equity">حقوق مالکانه</option><option value="revenue">درآمد</option><option value="expense">هزینه</option></select></Field>
-          <Field label="ماهیت"><select className="h-10 w-full rounded-xl border border-slate-200 px-3" value={accountDraft.normalBalance} onChange={(event) => setAccountDraft({ ...accountDraft, normalBalance: event.target.value as 'debit' | 'credit' })}><option value="debit">بدهکار</option><option value="credit">بستانکار</option></select></Field>
+          <Field label="گروه"><Select value={accountDraft.type} onChange={(event) => { const type = event.target.value as AccountType; setAccountDraft({ ...accountDraft, type, settlementKind: type === 'asset' ? accountDraft.settlementKind : undefined, normalBalance: type === 'asset' || type === 'expense' ? 'debit' : 'credit' }); }}><option value="asset">دارایی</option><option value="liability">بدهی</option><option value="equity">حقوق مالکانه</option><option value="revenue">درآمد</option><option value="expense">هزینه</option></Select></Field>
+          {accountDraft.type === 'asset' && <Field label="نوع حساب دارایی"><Select value={accountDraft.settlementKind || ''} onChange={(event) => {
+            const value = event.target.value;
+            setAccountDraft({ ...accountDraft, settlementKind: value === 'bank' || value === 'cash' ? value : undefined, normalBalance: 'debit' });
+          }}><option value="">سایر دارایی‌ها</option><option value="bank">حساب بانکی</option><option value="cash">صندوق</option></Select></Field>}
+          <Field label="ماهیت"><Select value={accountDraft.normalBalance} onChange={(event) => setAccountDraft({ ...accountDraft, normalBalance: event.target.value as 'debit' | 'credit' })}><option value="debit">بدهکار</option><option value="credit">بستانکار</option></Select></Field>
           <div className="flex justify-end gap-2 sm:col-span-2"><Button variant="outline" onClick={() => setAccountOpen(false)}>انصراف</Button><Button disabled={submission.busy} onClick={() => void saveAccount()}>ذخیره حساب</Button></div>
         </div>
       </DialogContent>
@@ -265,7 +297,7 @@ export function AccountingCoreView() {
 
     <Dialog open={moneyOpen} onOpenChange={setMoneyOpen}>
       <DialogContent>
-        <AccountingRecoveryNotice /><DialogHeader><DialogTitle className="text-lg font-black">{moneyDraft.kind === 'income' ? 'ثبت درآمد' : 'ثبت هزینه'}</DialogTitle><DialogDescription className="text-sm text-slate-500">ثبت قطعی است؛ برای اصلاح بعدی از ابطال و سند جدید استفاده کنید.</DialogDescription></DialogHeader>
+        <AccountingRecoveryNotice /><DialogHeader><DialogTitle className="text-lg font-black">ثبت {moneyLabels[moneyDraft.kind]}</DialogTitle><DialogDescription className="text-sm text-slate-500">ثبت قطعی است؛ برای اصلاح بعدی از ابطال و سند جدید استفاده کنید.</DialogDescription></DialogHeader>
         <div className="grid gap-3 sm:grid-cols-2">{submission.error && <p role="alert" className="text-sm text-rose-600 sm:col-span-2">{submission.error}</p>}
           <MoneyTransactionFields value={moneyDraft} onChange={(draft) => setMoneyDraft({ ...moneyDraft, ...draft })} accounts={accounts} currency={settings.currency} disabled={submission.busy} />
           <div className="flex justify-end gap-2 sm:col-span-2"><Button variant="outline" onClick={() => setMoneyOpen(false)}>انصراف</Button><Button disabled={submission.busy || moneyDraft.amount <= 0 || !moneyDraft.description.trim()} onClick={saveMoney}><Scale className="h-4 w-4" /> ثبت قطعی و تراز</Button></div>

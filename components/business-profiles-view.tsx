@@ -227,10 +227,10 @@ export function BusinessProfilesView() {
   };
 
   return <div className="space-y-5">
-    <PageHead
+    <AppNavbarContent
       title="پروفایل‌های اطلاعات کسب‌وکار"
       subtitle="مدیریت هویت و اطلاعات چاپی صادرکنندهٔ فاکتور"
-      action={<>
+      actions={<>
         <Button onClick={newProfile} disabled={!!newProfileDraft || isSavingProfile}><Plus className="h-4 w-4" /> پروفایل جدید</Button>
         {newProfileDraft && <Button variant="outline" onClick={discardNewProfile} disabled={isSavingProfile}>لغو پیش‌نویس</Button>}
         {profileDraft && !isCreatingProfile && profileDraft.id !== settings.defaultBusinessProfileId && <Button variant="outline" onClick={makeDefault} disabled={isSavingProfile}>انتخاب به‌عنوان پیش‌فرض</Button>}
@@ -349,8 +349,4 @@ export function BusinessProfilesView() {
       </CardContent>
     </Card>
   </div>;
-}
-
-function PageHead({ title, subtitle, action }: { title: string; subtitle: string; action?: React.ReactNode }) {
-  return <AppNavbarContent title={title} subtitle={subtitle} actions={action} />;
 }

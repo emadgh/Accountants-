@@ -5,11 +5,12 @@ import { buildViewHref, invoiceViewHref, installmentHref } from '@/components/ap
 import { paymentCapacity } from '@/lib/domain/payment-capacity';
 import { useShallow } from 'zustand/react/shallow';
 
-import { DataTable } from '@/components/ui/data-table';
+import { DataTable, EmptyRow } from '@/components/ui/data-table';
 import { useMemo } from 'react';
 
 import { useAccountingNavigation } from '@/components/accounting-app';
 import { SalesPurchaseTrendChart } from '@/components/analytics/charts';
+import { MonthlyCashOverview } from '@/components/analytics/monthly-cash-overview';
 import { AppNavbarContent } from '@/components/app-navbar';
 import { FadeContent } from '@/components/reactbits/fade-content';
 import { Badge } from '@/components/ui/badge';
@@ -19,7 +20,8 @@ import { buildTimeSeries, lastJalaliMonthsRange } from '@/lib/chart-data';
 import { getReceivableDueBuckets } from '@/lib/receivables';
 import { formatPersianDate, todayIso } from '@/lib/standards';
 import { useAccountingStore } from '@/lib/store';
-import { invoiceTotal, money } from '@/lib/utils';
+import { invoiceTotal, money, normalizeDateKey } from '@/lib/utils';
+import Link from 'next/link';
 import { AlertTriangle, ArrowDownLeft, ArrowUpRight, Boxes, CircleDollarSign, Clock3, FileText, Users } from 'lucide-react';
 
 export function DashboardView() {
@@ -29,19 +31,23 @@ export function DashboardView() {
   const saleInvoices = useMemo(() => invoices.filter((i) => i.kind === 'sale' && i.status !== 'draft' && i.status !== 'void'), [invoices]);
   const purchaseInvoices = useMemo(() => invoices.filter((i) => i.kind === 'purchase' && i.status !== 'draft' && i.status !== 'void'), [invoices]);
   const finalizedReturns = useMemo(() => returns.filter((document) => document.status === 'final'), [returns]);
-  const saleReturns = finalizedReturns.filter((document) => document.kind === 'sale-return').reduce((sum, document) => sum + document.totalAmount, 0);
-  const purchaseReturns = finalizedReturns.filter((document) => document.kind === 'purchase-return').reduce((sum, document) => sum + document.totalAmount, 0);
-  const totalSales = Math.max(0, saleInvoices.reduce((s, i) => s + invoiceTotal(i), 0) - saleReturns);
-  const totalPurchases = Math.max(0, purchaseInvoices.reduce((s, i) => s + invoiceTotal(i), 0) - purchaseReturns);
+  const { fromDate, toDate } = lastJalaliMonthsRange(todayIso(), 12);
+  const withinRange = (date: string) => normalizeDateKey(date) >= fromDate && normalizeDateKey(date) <= toDate;
+  const periodSales = saleInvoices.filter((invoice) => withinRange(invoice.date));
+  const periodPurchases = purchaseInvoices.filter((invoice) => withinRange(invoice.date));
+  const periodReturns = finalizedReturns.filter((document) => withinRange(document.date));
+  const saleReturns = periodReturns.filter((document) => document.kind === 'sale-return').reduce((sum, document) => sum + document.totalAmount, 0);
+  const purchaseReturns = periodReturns.filter((document) => document.kind === 'purchase-return').reduce((sum, document) => sum + document.totalAmount, 0);
+  const totalSales = periodSales.reduce((s, i) => s + invoiceTotal(i), 0) - saleReturns;
+  const totalPurchases = periodPurchases.reduce((s, i) => s + invoiceTotal(i), 0) - purchaseReturns;
   const receivable = saleInvoices.reduce((sum, invoice) => sum + paymentCapacity(invoice, { payments, checks, returns, adjustments }).outstanding, 0);
   const inventoryValue = products.filter((p) => p.kind === 'product' && !p.archived).reduce((s, p) => s + p.stock * Number(p.averageCost ?? p.buyPrice ?? 0), 0);
   const pendingChecks = checks.filter((c) => c.status === 'pending');
   const lowStock = products.filter((p) => p.kind === 'product' && !p.archived && p.stock <= p.minStock);
-  const throughDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+  const throughDate = new Date(Date.parse(toDate) + 7 * 86400000).toISOString().slice(0, 10);
   const { overdue: overdueInvoices, upcoming: upcomingInvoices } = getReceivableDueBuckets(invoices, payments, checks, returns, todayIso(), throughDate, adjustments);
   const approvalProjects = projects.filter((project) => project.status === 'awaiting-approval');
   const salesPurchaseTrend = useMemo(() => {
-    const range = lastJalaliMonthsRange(todayIso(), 12);
     const events = [
       ...saleInvoices.map((invoice) => ({ date: invoice.date, series: 'sales' as const, amount: invoiceTotal(invoice) })),
       ...purchaseInvoices.map((invoice) => ({ date: invoice.date, series: 'purchases' as const, amount: invoiceTotal(invoice) })),
@@ -51,8 +57,8 @@ export function DashboardView() {
         amount: -Number(document.totalAmount || 0),
       })),
     ];
-    return buildTimeSeries(range.fromDate, range.toDate, events, ['sales', 'purchases'], (event) => ({ [event.series]: event.amount }));
-  }, [saleInvoices, purchaseInvoices, finalizedReturns]);
+    return buildTimeSeries(fromDate, toDate, events, ['sales', 'purchases'], (event) => ({ [event.series]: event.amount }));
+  }, [saleInvoices, purchaseInvoices, finalizedReturns, fromDate, toDate]);
 
   const cards: Array<{
     label: string;
@@ -60,11 +66,12 @@ export function DashboardView() {
     icon: typeof ArrowUpRight;
     hint: string;
     tone: MetricTone;
+    href: string;
   }> = [
-    { label: 'فروش خالص', value: totalSales, icon: ArrowUpRight, hint: `${saleInvoices.length} فاکتور`, tone: 'success' },
-    { label: 'مانده دریافتنی', value: receivable, icon: CircleDollarSign, hint: 'بر اساس دریافت‌های موثر', tone: 'info' },
-    { label: 'خرید خالص', value: totalPurchases, icon: ArrowDownLeft, hint: `${purchaseInvoices.length} فاکتور`, tone: 'purple' },
-    { label: 'ارزش موجودی', value: inventoryValue, icon: Boxes, hint: `${products.filter((p) => p.kind === 'product' && !p.archived).length} قلم کالا`, tone: 'warning' },
+    { label: 'فروش خالص', value: totalSales, icon: ArrowUpRight, hint: '۱۲ ماه شمسی تا امروز', tone: 'success', href: buildViewHref('reports', { tab: 'sales', kind: 'sale', from: fromDate, to: toDate }) },
+    { label: 'مانده دریافتنی', value: receivable, icon: CircleDollarSign, hint: 'ماندهٔ فاکتورهای باز', tone: 'info', href: buildViewHref('receivables') },
+    { label: 'خرید خالص', value: totalPurchases, icon: ArrowDownLeft, hint: '۱۲ ماه شمسی تا امروز', tone: 'purple', href: buildViewHref('reports', { tab: 'sales', kind: 'purchase', from: fromDate, to: toDate }) },
+    { label: 'ارزش موجودی', value: inventoryValue, icon: Boxes, hint: 'موجودی فعلی کالاهای فعال', tone: 'warning', href: buildViewHref('inventory') },
   ];
 
   return <div className="space-y-5">
@@ -72,6 +79,7 @@ export function DashboardView() {
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       {cards.map((card, index) => (
         <FadeContent key={card.label} delay={index * 70}>
+          <Link href={card.href} className="block h-full rounded-2xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-600">
           <MetricCard
             className="h-full"
             title={card.label}
@@ -81,10 +89,12 @@ export function DashboardView() {
             meta={card.hint}
             tone={card.tone}
           />
+          </Link>
         </FadeContent>
       ))}
     </div>
 
+    <MonthlyCashOverview />
     <div className="grid gap-5 xl:grid-cols-[1.35fr_.65fr]">
       <div className="space-y-5">
         <SalesPurchaseTrendChart
@@ -94,7 +104,7 @@ export function DashboardView() {
         />
         <Panel padding="none" spotlight interactive>
         <div className="border-b border-slate-100 px-5 py-4"><div className="flex items-center gap-2 font-black"><FileText className="h-5 w-5 text-sky-600" /> آخرین فاکتورها</div></div>
-        <div className="overflow-x-auto"><DataTable className="data-table min-w-[620px]"><thead><tr><th>شماره</th><th>طرف حساب</th><th>نوع</th><th>وضعیت</th><th>مبلغ کل</th></tr></thead><tbody>
+        <DataTable minWidth={620}><thead><tr><th>شماره</th><th>طرف حساب</th><th>نوع</th><th>وضعیت</th><th>مبلغ کل</th></tr></thead><tbody>
           {invoices.slice(0, 7).map((invoice) => <RecordRow
             key={invoice.id}
             href={invoiceViewHref(invoice.id, invoice.kind)}
@@ -109,8 +119,8 @@ export function DashboardView() {
             <td><Status status={invoice.status} /></td>
             <td className="font-bold">{money(invoiceTotal(invoice))}</td>
           </RecordRow>)}
-          {!invoices.length && <tr><td colSpan={5} className="py-12 text-center text-slate-400">فاکتوری ثبت نشده است.</td></tr>}
-        </tbody></DataTable></div>
+          {!invoices.length && <EmptyRow cols={5} text="فاکتوری ثبت نشده است." />}
+        </tbody></DataTable>
         </Panel>
       </div>
 

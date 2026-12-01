@@ -6,9 +6,10 @@ import { NextRequest } from 'next/server';
 import { createEmptyAccountingData } from '../lib/data';
 import { normalizeAccountingData } from '../lib/domain/shared';
 import { parseAccountingBackup } from '../lib/backup';
-import { paymentCapacity } from '../lib/domain/payment-capacity';
+import { invoicePaymentPosition, openingPaymentCapacity, paymentCapacity, unappliedReceipts } from '../lib/domain/payment-capacity';
 import { getReceivableDueItems } from '../lib/receivables';
-import { customerNetBalance } from '../lib/utils';
+import { buildCustomerLedger, customerNetBalance } from '../lib/utils';
+import { todayIso } from '../lib/standards';
 import type { AccountingData, Invoice } from '../lib/types';
 const previousDirectory = process.env.ACCOUNTING_DATA_DIR;
 const directory = mkdtempSync(join(tmpdir(), 'accountants-semantic-api-'));
@@ -23,6 +24,10 @@ beforeAll(async () => {
 afterAll(() => { close?.(); rmSync(directory, { recursive: true, force: true }); if (previousDirectory === undefined) delete process.env.ACCOUNTING_DATA_DIR; else process.env.ACCOUNTING_DATA_DIR = previousDirectory; });
 
 describe('server owned financial commands', () => {
+  it('uses the Tehran business day around midnight', () => {
+    expect(todayIso(new Date('2026-11-30T20:29:00Z'))).toBe('2026-11-30');
+    expect(todayIso(new Date('2026-11-30T20:30:00Z'))).toBe('2026-12-01');
+  });
   it('atomically posts a sale and receipt, replays once, rejects stale tabs and direct journals', async () => {
     const setup = await auth.POST(new NextRequest('http://localhost/api/auth', { method: 'POST', headers: { host: 'localhost', origin: 'http://localhost', 'content-type': 'application/json' }, body: JSON.stringify({ action: 'setup', username: 'admin', password: 'password-123' }) }));
     expect(setup.status).toBe(200);
@@ -30,6 +35,8 @@ describe('server owned financial commands', () => {
     const request = (body: unknown, method = 'POST') => new NextRequest('http://localhost/api/accounting-data', { method, headers: { host: 'localhost', origin: 'http://localhost', 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
     const base = createEmptyAccountingData();
     base.customers.push({ id: 'customer', code: 'C1', name: 'مشتری', kind: 'customer', status: 'active', phone: '', address: '', nationalId: '', economicCode: '', postalCode: '', openingBalance: 0 });
+    const openingCustomer = { ...base.customers[0], id: 'opening-customer', code: 'C2', openingBalance: 80 };
+    base.customers.push(openingCustomer);
     base.products.push({ id: 'product', code: 'P1', name: 'کالا', kind: 'product', unit: 'عدد', stock: 10, minStock: 0, salePrice: 100, buyPrice: 20, averageCost: 20 });
     const bootstrap = await api.PUT(request({ state: normalizeAccountingData(base), version: 9, replace: true, expectedRevision: 0, commandId: 'bootstrap_semantic_01' }, 'PUT'));
     expect(bootstrap.status, JSON.stringify(await bootstrap.clone().json())).toBe(200);
@@ -53,6 +60,12 @@ describe('server owned financial commands', () => {
     const stale = await api.POST(request({ ...command, commandId: 'other_tab_command_01' })); expect(stale.status).toBe(409);
     const forged = await api.POST(request({ commandId: 'forged_journal_001', expectedRevision: 2, commands: [{ type: 'journalEntries.upsert', value: saved.data.journalEntries[0] }] })); expect(forged.status).toBe(400);
     const latest = await (await api.GET(new NextRequest('http://localhost/api/accounting-data', { headers: { cookie } }))).json(); expect(latest.data.payments).toHaveLength(1); expect(latest.revision).toBe(2);
+    const auditUrl = 'http://localhost/api/accounting-data?audit=1';
+    expect((await api.GET(new NextRequest(auditUrl))).status).toBe(401);
+    const audit = await (await api.GET(new NextRequest(auditUrl, { headers: { cookie } }))).json();
+    expect(audit.entries).toHaveLength(2);
+    expect(audit.entries[0]).toMatchObject({ revision: 2, actor: 'admin', actions: [{ name: 'finalizeInvoiceWithPayment', recordId: invoice.id }] });
+    expect(audit.entries[1]).toMatchObject({ revision: 1, actions: [{ name: 'import.json' }] });
     const reclassified = await api.POST(request({ commandId: 'reclassify_product_01', expectedRevision: 2, commands: [{ type: 'domain.execute', action: 'upsertProduct', args: [{ ...latest.data.products[0], kind: 'service', invoiceKinds: { invoice: 'service' } }], seed: 'reclassify_product_seed' }] }));
     expect(reclassified.status, JSON.stringify(await reclassified.clone().json())).toBe(200);
     const updated = await reclassified.json();
@@ -130,11 +143,12 @@ describe('server owned financial commands', () => {
     expect(chequeSplit.status, JSON.stringify(await chequeSplit.clone().json())).toBe(200);
     const pending = await read();
     expect(paymentCapacity(savedInvoice(thirdInvoice.id), pending.data)).toEqual({ outstanding: 80, reserved: 40, available: 40 });
-    const cleared = await submit('upsertCheck', [{ ...check, status: 'cleared' }], pending.revision);
+    const cleared = await submit('upsertCheck', [{ ...check, status: 'cleared' }, '2026-01-21'], pending.revision);
     expect(cleared.status, JSON.stringify(await cleared.clone().json())).toBe(200);
     const afterClear = await read();
     expect(paymentCapacity(savedInvoice(thirdInvoice.id), afterClear.data)).toEqual({ outstanding: 40, reserved: 0, available: 40 });
     expect(afterClear.data.journalEntries.filter((entry) => entry.sourceId === chequeReceipt.id)).toHaveLength(1);
+    expect(afterClear.data.journalEntries.find((entry) => entry.sourceId === chequeReceipt.id)?.date).toBe('2026-01-21');
     const unapply = await submit('allocatePayment', [unlinked.id, []], afterClear.revision);
     expect(unapply.status, JSON.stringify(await unapply.clone().json())).toBe(200);
     const afterUnapply = await read();
@@ -174,5 +188,93 @@ describe('server owned financial commands', () => {
     expect(afterReverse.data.payments).toEqual(closed.data.payments);
     const duplicateReversal = await submit('reverseBalanceClosure', [records[0].id, 'تکراری'], afterReverse.revision);
     expect(duplicateReversal.status).toBe(400);
+
+    const bounced = await submit('upsertCheck', [{ ...check, status: 'bounced' }, '2026-01-23'], afterReverse.revision);
+    expect(bounced.status, JSON.stringify(await bounced.clone().json())).toBe(200);
+    const { data: afterBounce, revision: afterBounceRevision } = await read();
+    const checkEntries = buildCustomerLedger(afterBounce.customers.find(({ id }) => id === invoice.customerId)!, afterBounce.invoices, afterBounce.payments, afterBounce.checks)
+      .filter((entry) => entry.paymentId === chequeReceipt.id);
+    expect(checkEntries.map(({ date, debit, credit }) => ({ date, debit, credit }))).toEqual([
+      { date: '2026-01-21', debit: 0, credit: 100 }, { date: '2026-01-23', debit: 100, credit: 0 },
+    ]);
+
+    const openingInvoice = {
+      ...openInvoice, id: 'opening-invoice', number: 'S-OPENING-SETTLEMENT',
+      customerId: openingCustomer.id, items: [{ ...openInvoice.items[0], id: 'opening-invoice-line' }],
+    };
+    const openingInvoiceSaved = await submit('finalizeInvoice', [openingInvoice], afterBounceRevision);
+    expect(openingInvoiceSaved.status, JSON.stringify(await openingInvoiceSaved.clone().json())).toBe(200);
+    const withInvoice = await read();
+    const openingReceipt = {
+      ...unlinked, id: 'opening-receipt', customerId: openingCustomer.id, amount: 100,
+      documentNumber: 'R-OPENING-SETTLEMENT',
+    };
+    const openingReceived = await submit('addPayment', [openingReceipt], withInvoice.revision);
+    expect(openingReceived.status, JSON.stringify(await openingReceived.clone().json())).toBe(200);
+    const beforeOpening = await read();
+    expect(unappliedReceipts(beforeOpening.data.payments, beforeOpening.data.checks, beforeOpening.data.adjustments).get(openingCustomer.id)).toBe(100);
+    expect((await submit('allocatePayment', [openingReceipt.id, [], 81], beforeOpening.revision)).status).toBe(400);
+    expect((await submit('allocatePayment', [openingReceipt.id, [{ invoiceId: openingInvoice.id, amount: 21 }], 80], beforeOpening.revision)).status).toBe(400);
+    const openSplit = await submit('allocatePayment', [openingReceipt.id, [{ invoiceId: openingInvoice.id, amount: 20 }], 80], beforeOpening.revision);
+    expect(openSplit.status, JSON.stringify(await openSplit.clone().json())).toBe(200);
+    const afterOpening = await read();
+    expect(openingPaymentCapacity(openingCustomer, afterOpening.data)).toEqual({ applied: 80, reserved: 0, outstanding: 0, available: 0 });
+    expect(paymentCapacity(openingInvoice, afterOpening.data).outstanding).toBe(180);
+    expect(unappliedReceipts(afterOpening.data.payments, afterOpening.data.checks, afterOpening.data.adjustments).has(openingCustomer.id)).toBe(false);
+    const openingNet = (data: AccountingData) => customerNetBalance(openingCustomer.id, data.invoices, data.payments, data.checks, data.adjustments, openingCustomer.openingBalance, data.returns);
+    expect(openingNet(afterOpening.data)).toBe(openingNet(beforeOpening.data));
+    expect(afterOpening.data.journalEntries).toEqual(beforeOpening.data.journalEntries);
+    expect((await parseAccountingBackup(JSON.stringify(afterOpening.data))).data.payments.find((row) => row.id === openingReceipt.id))
+      .toMatchObject({ amount: 100, openingAllocation: 80, allocations: [{ invoiceId: openingInvoice.id, amount: 20 }] });
+
+    const excessReceipt = { ...openingReceipt, id: 'excess-receipt', documentNumber: 'R-EXCESS', amount: 181 };
+    const excessReceived = await submit('addPayment', [excessReceipt], afterOpening.revision);
+    expect(excessReceived.status, JSON.stringify(await excessReceived.clone().json())).toBe(200);
+    const withExcess = await read();
+    expect((await submit('allocatePayment', [excessReceipt.id, [{ invoiceId: openingInvoice.id, amount: 181 }]], withExcess.revision)).status).toBe(400);
+    expect((await submit('repairPaymentInvoiceLinks', [[{ paymentId: excessReceipt.id, invoiceId: openingInvoice.id }]], withExcess.revision)).status).toBe(400);
+    const historical = { ...withExcess.data, payments: withExcess.data.payments.map((row) => row.id === excessReceipt.id ? { ...row, invoiceId: openingInvoice.id } : row) };
+    expect(invoicePaymentPosition(openingInvoice, historical)).toMatchObject({ paid: 201, outstanding: 0, available: 0, excess: 1 });
+    expect(paymentCapacity(openingInvoice, historical, excessReceipt.id).available).toBe(180);
+
+    expect(openingNet(withExcess.data)).toBe(-1);
+    const tip = { customerId: openingCustomer.id, date: excessReceipt.date, kind: 'tip', amount: 1, note: 'انعام مورد تأیید مشتری' };
+    expect((await submit('closeCustomerCredit', [{ ...tip, amount: 2 }], withExcess.revision)).status).toBe(400);
+    const tipResponse = await submit('closeCustomerCredit', [tip], withExcess.revision);
+    expect(tipResponse.status, JSON.stringify(await tipResponse.clone().json())).toBe(200);
+    const withTip = await read();
+    expect(openingNet(withTip.data)).toBe(0);
+    expect(withTip.data.payments).toEqual(withExcess.data.payments);
+    expect(withTip.data.invoices).toEqual(withExcess.data.invoices);
+    expect(unappliedReceipts(withTip.data.payments, withTip.data.checks, withTip.data.adjustments).get(openingCustomer.id)).toBe(180);
+    const tipRecord = withTip.data.adjustments.find((row) => row.creditClosure?.kind === 'tip')!;
+    expect(tipRecord.creditClosure?.receipts).toEqual([{ paymentId: excessReceipt.id, amount: 1 }]);
+    const otherIncome = withTip.data.accounts.find((row) => row.systemKey === 'other-income')!;
+    expect(withTip.data.journalEntries.find((row) => row.sourceId === tipRecord.id)?.lines).toEqual([
+      expect.objectContaining({ accountId: receivable.id, debit: 1, credit: 0 }),
+      expect.objectContaining({ accountId: otherIncome.id, debit: 0, credit: 1 }),
+    ]);
+    expect((await submit('deletePayment', [excessReceipt.id, 'آزمایش'], withTip.revision)).status).toBe(400);
+    expect((await submit('allocatePayment', [excessReceipt.id, [{ invoiceId: openingInvoice.id, amount: 181 }]], withTip.revision)).status).toBe(400);
+    expect((await parseAccountingBackup(JSON.stringify(withTip.data))).data.adjustments).toContainEqual(tipRecord);
+    const tipReversed = await submit('reverseBalanceClosure', [tipRecord.id, 'برگشت آزمایشی'], withTip.revision);
+    expect(tipReversed.status, JSON.stringify(await tipReversed.clone().json())).toBe(200);
+    const afterTipReversal = await read();
+    expect(openingNet(afterTipReversal.data)).toBe(-1);
+    expect(unappliedReceipts(afterTipReversal.data.payments, afterTipReversal.data.checks, afterTipReversal.data.adjustments).get(openingCustomer.id)).toBe(181);
+    const lock = await submit('setFinancialPeriodLock', ['2026-01-31', 'بستن دی'], afterTipReversal.revision);
+    expect(lock.status, JSON.stringify(await lock.clone().json())).toBe(200);
+    const locked = await read();
+    const lateEntry = { ...openingReceipt, id: 'late-entry', documentNumber: 'R-LATE', amount: 1 };
+    const blocked = await submit('addPayment', [lateEntry], locked.revision);
+    expect(blocked.status).toBe(400);
+    expect((await blocked.json()).code).toBe('FINANCIAL_PERIOD_LOCKED');
+    expect((await read()).revision).toBe(locked.revision);
+    const afterLock = await submit('addPayment', [{ ...lateEntry, date: '2026-02-01' }], locked.revision);
+    expect(afterLock.status, JSON.stringify(await afterLock.clone().json())).toBe(200);
+    const changed = await read();
+    const unlock = await submit('setFinancialPeriodLock', ['', 'بازگشایی آزمایشی'], changed.revision);
+    expect(unlock.status, JSON.stringify(await unlock.clone().json())).toBe(200);
+    expect((await read()).data.settings.financialPeriodLock?.map(({ through }) => through)).toEqual(['2026-01-31', '']);
   });
 });

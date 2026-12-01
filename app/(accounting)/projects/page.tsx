@@ -1,5 +1,5 @@
-import { ProjectsView } from '@/components/projects-view';
+import { ProjectListView } from '@/components/project-list-view';
 
 export default function ProjectsPage() {
-  return <ProjectsView />;
+  return <ProjectListView />;
 }

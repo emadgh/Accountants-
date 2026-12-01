@@ -11,15 +11,17 @@ export default function NewPurchasePage() {
   const navigation = useAccountingNavigation();
   const invoiceId = searchParams.get('invoiceId');
   const projectId = searchParams.get('projectId');
+  const customerId = searchParams.get('customerId');
   const mode = invoiceId && searchParams.get('mode') !== 'edit' ? 'view' : 'edit';
   const returnTo = invoiceReturnHref(searchParams.get('returnTo'));
 
   return (
     <InvoiceEditor
-      key={`purchase:${invoiceId || 'new'}:${projectId || ''}`}
+      key={`purchase:${invoiceId || 'new'}:${projectId || ''}:${customerId || ''}`}
       kind="purchase"
       invoiceId={invoiceId}
       projectId={projectId}
+      customerId={customerId}
       mode={mode}
       returnTo={returnTo}
       backLabel={invoiceBackLabel(returnTo)}

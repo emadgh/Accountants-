@@ -83,8 +83,12 @@ export function jalaliMonthStartIso(year: number, month: number) {
   return gregorian.gy + '-' + pad(gregorian.gm) + '-' + pad(gregorian.gd);
 }
 
-export function todayIso() {
-  return new Date().toISOString().slice(0, 10);
+const accountingDate = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+
+export function todayIso(date = new Date()) {
+  return accountingDate.format(date);
 }
 
 export function normalizeStoredDate(value: string) {

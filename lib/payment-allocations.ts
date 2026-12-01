@@ -14,6 +14,9 @@ export const PAYMENT_EPSILON = 0.0001;
 export function allocatedPaymentAmount(allocations: readonly PaymentAllocation[]) {
   return allocations.reduce((sum, allocation) => sum + allocation.amount, 0);
 }
+export function allocatedAmountForPayment(payment: Payment) {
+  return allocatedPaymentAmount(paymentAllocations(payment)) + (payment.openingAllocation ?? 0);
+}
 
 export function validPaymentAllocations(value: unknown, amount: number): value is PaymentAllocation[] {
   if (!Array.isArray(value) || !value.every((item) => item && typeof item.invoiceId === 'string' && item.invoiceId
@@ -29,7 +32,9 @@ export function paymentsByInvoice(payments: readonly Payment[]): ReadonlyMap<str
   if (index) return index;
   index = new Map();
   for (const payment of payments) {
-    for (const { invoiceId } of paymentAllocations(payment)) {
+    const invoiceIds = paymentAllocations(payment).map((item) => item.invoiceId);
+    if (payment.returnCredit && !invoiceIds.includes(payment.returnCredit.sourceInvoiceId)) invoiceIds.push(payment.returnCredit.sourceInvoiceId);
+    for (const invoiceId of invoiceIds) {
       const group = index.get(invoiceId);
       if (group) group.push(payment);
       else index.set(invoiceId, [payment]);

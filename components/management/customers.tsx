@@ -1,21 +1,27 @@
 'use client';
+import { AppNavbarContent } from '@/components/app-navbar';
+import { archiveFilterOptions, FilterChoices, FilterSearch, TableToolbar } from '@/components/ui/table-toolbar';
 import { archivedCustomersLabel, groupCustomers } from '@/lib/customer-groups';
 import { useUrlValue } from '@/hooks/use-url-value';
-import { RecordAction, RecordRow } from '@/components/ui/record-row';
+import { readRecordSortQuery, replaceRecordSortQuery } from '@/hooks/use-record-table-sort';
+import { useSearchParams } from 'next/navigation';
+import { RecordAction } from '@/components/ui/record-row';
 import { AccountingRecoveryNotice } from '@/components/accounting-recovery-notice';
 import { useAsyncSubmission } from '@/hooks/use-persisted-action';
 import { useShallow } from 'zustand/react/shallow';
 
-import { DataTable } from '@/components/ui/data-table';
+import { RecordTable, type RecordColumn } from '@/components/ui/record-table';
+import tint from '@/components/ui/tinted-table.module.css';
+import { recordsByField } from '@/lib/domain/indexes';
 import { persistOperation } from '@/lib/operation-result';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardHeader } from '@/components/ui/card';
+import { Card } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Field } from '@/components/ui/field';
 import { FormattedInput } from '@/components/ui/formatted-input';
-import { Input, Textarea } from '@/components/ui/input';
+import { Input, Textarea, Select } from '@/components/ui/input';
 import { RecordDetailsDialog } from '@/components/ui/record-details-dialog';
 import { UnsavedChangesBadge, useUnsavedDraft } from '@/components/ui/unsaved-changes';
 import { confirmDialog, notify } from '@/lib/feedback';
@@ -31,13 +37,16 @@ import {
   Plus,
   Trash2
 } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
-import { EmptyRow, PageHead, SearchBox } from './shared';
+
+const customerKinds: Record<Customer['kind'], string> = { customer: 'مشتری', supplier: 'تأمین‌کننده', both: 'هر دو' };
+
 export function CustomersView({ onOpenLedger }: { onOpenLedger?: (customerId: string) => void }) {
   const submission = useAsyncSubmission();
   const { customers, invoices, returns, payments, checks, adjustments, upsertCustomer, deleteCustomer, settings } = useAccountingStore(useShallow((state) => ({ customers: state.customers, invoices: state.invoices, returns: state.returns, payments: state.payments, checks: state.checks, adjustments: state.adjustments, upsertCustomer: state.upsertCustomer, deleteCustomer: state.deleteCustomer, settings: state.settings })));
   const [q, setQ] = useUrlValue<string>('q', '');
+  const sort = readRecordSortQuery(useSearchParams());
   const [edit, setEdit] = useState<Customer | null>(null);
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [open, setOpen] = useState(false);
@@ -49,7 +58,18 @@ export function CustomersView({ onOpenLedger }: { onOpenLedger?: (customerId: st
     (customer.name + ' ' + customer.phone + ' ' + customer.code).toLowerCase().includes(q.toLowerCase())
   );
   const { active, archived } = groupCustomers(list);
-  const balance = (customer: Customer) => customerNetBalance(customer.id, invoices, payments, checks, adjustments, customer.openingBalance || 0, returns);
+  const balances = useMemo(() => {
+    const invoiceGroups = recordsByField(invoices, 'customerId');
+    const paymentGroups = recordsByField(payments, 'customerId');
+    const adjustmentGroups = recordsByField(adjustments, 'customerId');
+    const returnGroups = recordsByField(returns, 'customerId');
+    return new Map(customers.map((customer) => {
+      const { id, openingBalance } = customer;
+      return [id, customerNetBalance(id, [...(invoiceGroups.get(id) ?? [])], [...(paymentGroups.get(id) ?? [])], checks,
+        [...(adjustmentGroups.get(id) ?? [])], openingBalance, [...(returnGroups.get(id) ?? [])])];
+    }));
+  }, [customers, invoices, payments, checks, adjustments, returns]);
+  const balance = (customer: Customer) => balances.get(customer.id) ?? 0;
   const startEdit = (customer?: Customer) => {
     const draft: Customer = customer ? { ...customer } : {
       id: uid('cus'),
@@ -88,45 +108,44 @@ export function CustomersView({ onOpenLedger }: { onOpenLedger?: (customerId: st
     setOpen(false);
   });
 
+  const columns: RecordColumn<Customer>[] = [
+    { id: 'code', title: 'کد', sortValue: (customer) => customer.code, cell: (customer) => <strong><bdi>{customer.code}</bdi></strong> },
+    { id: 'name', title: 'نام', sortValue: (customer) => customer.name, cell: (customer) => <RecordAction onOpen={() => setSelectedCustomer(customer)}>{customer.name}</RecordAction> },
+    { id: 'kind', title: 'نوع', sortValue: (customer) => customerKinds[customer.kind], cell: (customer) => customerKinds[customer.kind] },
+    { id: 'status', title: 'وضعیت', sortValue: (customer) => customer.status, cell: (customer) => <Badge className={customer.status === 'archived' ? 'bg-slate-100 text-slate-600' : 'bg-emerald-50 text-emerald-700'}>{customer.status === 'archived' ? 'آرشیو' : 'فعال'}</Badge> },
+    { id: 'phone', title: 'تلفن', sortValue: (customer) => customer.phone || null, cell: (customer) => <bdi>{customer.phone || '—'}</bdi> },
+    { id: 'address', title: 'آدرس', sortValue: (customer) => customer.address || null, cell: (customer) => <div className="max-w-48 truncate" title={customer.address || undefined}>{customer.address || '—'}</div> },
+    { id: 'balance', title: 'مانده حساب', sortValue: balance, className: 'whitespace-nowrap', cell: (customer) => {
+      const amount = balance(customer);
+      return <span className={amount > 0 ? 'font-bold text-rose-700' : amount < 0 ? 'font-bold text-emerald-700' : tint.amount}>
+        {money(Math.abs(amount))} {settings.currency}{amount > 0 ? ' بدهکار' : amount < 0 ? ' بستانکار' : ''}
+      </span>;
+    } },
+  ];
+  const removeCustomer = async (customer: Customer) => {
+    if (!await confirmDialog('طرف حساب حذف شود؟', { title: 'حذف طرف حساب', confirmLabel: 'حذف', danger: true })) return;
+    const result = await persistOperation(() => deleteCustomer(customer.id));
+    if (!result.ok) notify(result.message || 'حذف طرف حساب انجام نشد.', 'error');
+  };
+
   return <div className="space-y-5">
-    <PageHead title="مشتریان و تامین‌کنندگان" subtitle="مشخصات رسمی، مانده حساب و دسترسی به دفتر گردش طرف حساب" action={<Button onClick={() => startEdit()}><Plus className="h-4 w-4" /> طرف حساب جدید</Button>} />
+    <AppNavbarContent title="مشتریان و تامین‌کنندگان" subtitle="مشخصات رسمی، مانده حساب و دسترسی به دفتر گردش طرف حساب" actions={<Button onClick={() => startEdit()}><Plus className="h-4 w-4" /> طرف حساب جدید</Button>} />
     <Card>
-      <CardHeader className="flex-wrap gap-3">
-        <SearchBox value={q} onChange={setQ} placeholder="نام، تلفن یا کد شخص..." />
-        <div className="flex gap-2">
-          {([['active', 'فعال'], ['archived', 'آرشیو'], ['all', 'همه']] as const).map(([key, label]) => <Button key={key} size="sm" variant={statusFilter === key ? 'default' : 'outline'} onClick={() => setStatusFilter(key)}>{label}</Button>)}
-        </div>
-      </CardHeader>
-      <div className="table-wrap"><DataTable className="data-table">
-        <thead><tr><th>کد</th><th>نام</th><th>نوع</th><th>وضعیت</th><th>تلفن</th><th>آدرس</th><th>مانده حساب</th><th>عملیات</th></tr></thead>
-        <tbody>
-          {[...active, ...archived].flatMap((customer, index) => {
-            const currentBalance = balance(customer);
-            const row = <RecordRow key={customer.id} onOpen={() => setSelectedCustomer(customer)}>
-              <td className="font-bold">{customer.code}</td>
-              <td><RecordAction onOpen={() => setSelectedCustomer(customer)}>{customer.name}</RecordAction></td>
-              <td>{customer.kind === 'customer' ? 'مشتری' : customer.kind === 'supplier' ? 'تامین‌کننده' : 'هر دو'}</td>
-              <td><Badge className={customer.status === 'archived' ? 'bg-slate-100 text-slate-600' : 'bg-emerald-50 text-emerald-700'}>{customer.status === 'archived' ? 'آرشیو' : 'فعال'}</Badge></td>
-              <td><span dir="rtl">{customer.phone || '—'}</span></td>
-              <td className="max-w-xs truncate">{customer.address || '—'}</td>
-              <td className={currentBalance > 0 ? 'font-black text-rose-600' : currentBalance < 0 ? 'font-black text-emerald-600' : 'font-bold'}>
-                {money(Math.abs(currentBalance))} {settings.currency}{currentBalance > 0 ? ' بدهکار' : currentBalance < 0 ? ' بستانکار' : ''}
-              </td>
-              <td><div className="flex gap-1">
-                {onOpenLedger && <Button variant="ghost" size="icon" onClick={() => onOpenLedger(customer.id)} title="دفتر حساب"><BookOpen className="h-4 w-4" /></Button>}
-                <Button variant="ghost" size="icon" onClick={() => setSelectedCustomer(customer)} title="نمایش جزئیات" aria-label={'نمایش جزئیات ' + customer.name}><Eye className="h-4 w-4" /></Button>
-                <Button variant="ghost" size="icon" onClick={() => startEdit(customer)} title="ویرایش"><Edit3 className="h-4 w-4" /></Button>
-                <Button variant="ghost" size="icon" className={customer.status === 'archived' ? 'text-emerald-600' : 'text-amber-600'} onClick={() => upsertCustomer({ ...customer, status: customer.status === 'archived' ? 'active' : 'archived' })} title={customer.status === 'archived' ? 'بازگردانی' : 'آرشیو کردن'}>{customer.status === 'archived' ? <Check className="h-4 w-4" /> : <Archive className="h-4 w-4" />}</Button>
-                <Button variant="ghost" size="icon" className="text-rose-600" onClick={async () => { if (await confirmDialog('طرف حساب حذف شود؟', { title: 'حذف طرف حساب', confirmLabel: 'حذف', danger: true })) { const result = await persistOperation(() => deleteCustomer(customer.id)); if (!result.ok) notify(result.message || 'حذف طرف حساب انجام نشد.', 'error'); } }} title="حذف"><Trash2 className="h-4 w-4" /></Button>
-              </div></td>
-            </RecordRow>;
-            return index === active.length && archived.length > 0
-              ? [<tr key="archived-heading"><th scope="colgroup" colSpan={8} className="bg-slate-50 text-right">{archivedCustomersLabel}</th></tr>, row]
-              : [row];
-          })}
-          {!list.length && <EmptyRow cols={8} text="طرف حسابی پیدا نشد." />}
-        </tbody>
-      </DataTable></div>
+      <TableToolbar choices={<FilterChoices label="وضعیت بایگانی" value={statusFilter} options={archiveFilterOptions} onChange={setStatusFilter} />}><FilterSearch value={q} onChange={setQ} placeholder="نام، تلفن یا کد شخص..." /></TableToolbar>
+      <RecordTable tableId="customers" rows={[...active, ...archived]} columns={columns} sort={sort} onSortChange={replaceRecordSortQuery}
+        rowId={(customer) => customer.id} onOpenRow={setSelectedCustomer}
+        rowGroup={(customer) => customer.status === 'archived' ? archivedCustomersLabel : null}
+        resetKey={JSON.stringify([q, statusFilter])} emptyText="طرف حسابی پیدا نشد."
+        actions={(customer) => <>
+          {onOpenLedger && <Button variant="ghost" size="icon" onClick={() => onOpenLedger(customer.id)} title="دفتر حساب" aria-label={'دفتر حساب ' + customer.name}><BookOpen className="h-4 w-4" /></Button>}
+          <Button variant="ghost" size="icon" onClick={() => setSelectedCustomer(customer)} title="نمایش جزئیات" aria-label={'نمایش جزئیات ' + customer.name}><Eye className="h-4 w-4" /></Button>
+          <Button variant="ghost" size="icon" onClick={() => startEdit(customer)} title="ویرایش" aria-label={'ویرایش ' + customer.name}><Edit3 className="h-4 w-4" /></Button>
+          <Button variant="ghost" size="icon" className={customer.status === 'archived' ? 'text-emerald-600' : 'text-amber-600'}
+            onClick={() => upsertCustomer({ ...customer, status: customer.status === 'archived' ? 'active' : 'archived' })}
+            aria-label={(customer.status === 'archived' ? 'بازگردانی ' : 'بایگانی ') + customer.name}
+            title={customer.status === 'archived' ? 'بازگردانی' : 'بایگانی'}>{customer.status === 'archived' ? <Check className="h-4 w-4" /> : <Archive className="h-4 w-4" />}</Button>
+          <Button variant="ghost" size="icon" className="text-rose-600" onClick={() => void removeCustomer(customer)} title="حذف" aria-label={'حذف ' + customer.name}><Trash2 className="h-4 w-4" /></Button>
+        </>} />
     </Card>
 
     <Dialog open={open} onOpenChange={(nextOpen) => { if (nextOpen) setOpen(true); else void closeCustomerForm(); }}>
@@ -139,8 +158,8 @@ export function CustomersView({ onOpenLedger }: { onOpenLedger?: (customerId: st
           {formError && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700 sm:col-span-2">{formError}</p>}
           <Field label="نام *"><Input value={edit.name} aria-invalid={!edit.name.trim()} onChange={(e) => setEdit({ ...edit, name: e.target.value })} /></Field>
           <Field label="کد شخص"><Input value={edit.code} onChange={(e) => setEdit({ ...edit, code: e.target.value })} /></Field>
-          <Field label="نوع"><select className="h-10 w-full rounded-xl border border-slate-200 px-3 text-sm" value={edit.kind} onChange={(e) => setEdit({ ...edit, kind: e.target.value as Customer['kind'] })}><option value="customer">مشتری</option><option value="supplier">تامین‌کننده</option><option value="both">هر دو</option></select></Field>
-          <Field label="وضعیت"><select className="h-10 w-full rounded-xl border border-slate-200 px-3 text-sm" value={edit.status} onChange={(e) => setEdit({ ...edit, status: e.target.value as Customer['status'] })}><option value="active">فعال</option><option value="archived">آرشیو</option></select></Field>
+          <Field label="نوع"><Select value={edit.kind} onChange={(e) => setEdit({ ...edit, kind: e.target.value as Customer['kind'] })}><option value="customer">مشتری</option><option value="supplier">تامین‌کننده</option><option value="both">هر دو</option></Select></Field>
+          <Field label="وضعیت"><Select value={edit.status} onChange={(e) => setEdit({ ...edit, status: e.target.value as Customer['status'] })}><option value="active">فعال</option><option value="archived">آرشیو</option></Select></Field>
           <Field label="گروه قیمت (اختیاری)"><Input value={edit.priceGroup || ''} onChange={(e) => setEdit({ ...edit, priceGroup: e.target.value.trimStart() })} placeholder="مثلاً همکار" /></Field>
           <Field label="تلفن"><Input dir="rtl" value={edit.phone} onChange={(e) => setEdit({ ...edit, phone: e.target.value })} /></Field>
           <Field label="شناسه ملی"><FormattedInput format="nationalId" value={edit.nationalId} onValueChange={(nationalId) => setEdit({ ...edit, nationalId })} /></Field>

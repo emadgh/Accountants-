@@ -14,6 +14,7 @@ export function partialInvoiceContentSignature(invoice: Invoice) {
   return JSON.stringify({
     ...invoice,
     notes: undefined,
+    dueDate: undefined,
     status: undefined,
     revision: undefined,
     updatedAt: undefined,

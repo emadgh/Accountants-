@@ -1,4 +1,5 @@
 import {
+  ensureInvoicePostingAccounts,
   journalForInvoice,
   journalForPayment,
   journalForReturn,
@@ -18,14 +19,17 @@ import {
   invoiceOutstandingAmount,
   invoiceReservedByPendingChecks,
   invoiceTotal,
+  normalizeDateKey,
   uid as randomUid,
   returnDocumentAmount
 } from '../utils';
 
 import type { DomainContext } from './engine';
+import { retailWalkInCustomer } from './retail-customer';
+import { validPaymentSettlement } from './settlement-accounts';
 import { appendAudit, appendReturnAudit, applyInvoiceInventory, applyReturnInventory, isPosted, normalizeForDraft, normalizeReturnItems, partialInvoiceContentSignature, validateInstallments, validatePosting, validateReturn, withInvoiceStatuses } from './shared';
 
-export function documentsActions({ set, get, uid = randomUid }: DomainContext): Pick<import('./shared').AccountingState, 'reserveDocumentNumber' | 'saveInvoiceDraft' | 'setInvoiceTemplate' | 'setInvoicePaperSize' | 'finalizeInvoice' | 'finalizeInvoiceWithPayment' | 'reviseInvoice' | 'voidInvoice' | 'deleteInvoice' | 'saveReturnDraft' | 'finalizeReturn' | 'voidReturn' | 'deleteReturn'> {
+export function documentsActions({ set, get, uid = randomUid }: DomainContext): Pick<import('./shared').AccountingState, 'reserveDocumentNumber' | 'saveInvoiceDraft' | 'setInvoiceTemplate' | 'setInvoicePaperSize' | 'setPurchaseDueDate' | 'finalizeInvoice' | 'finalizeInvoiceWithPayment' | 'reviseInvoice' | 'voidInvoice' | 'deleteInvoice' | 'saveReturnDraft' | 'finalizeReturn' | 'voidReturn' | 'deleteReturn'> {
   return {
     reserveDocumentNumber: (key) => {
       const state = get();
@@ -129,10 +133,26 @@ export function documentsActions({ set, get, uid = randomUid }: DomainContext): 
       if (!schedule.ok) return schedule;
 
       const now = new Date().toISOString();
+      const { projectMilestoneId, ...invoiceContent } = invoice;
+      let projects = state.projects;
+      if (projectMilestoneId !== undefined) {
+        const project = state.projects.find((item) => item.id === invoice.projectId);
+        const stage = project?.milestones?.find((item) => item.id === projectMilestoneId);
+        if (invoice.kind !== 'sale' || !project || project.customerId !== invoice.customerId || !stage?.approvedAt || project.status === 'cancelled'
+          || (stage.invoiceId && state.invoices.some((item) => item.id === stage.invoiceId && item.status !== 'void'))) {
+          return { ok: false, message: 'مرحله پروژه باید تأیید شده، متعلق به همین مشتری و بدون فاکتور قطعی باشد.' };
+        }
+        projects = state.projects.map((item) => item.id === project.id ? {
+          ...item,
+          updatedAt: now,
+          milestones: item.milestones?.map((row) => row.id === stage.id ? { ...row, invoiceId: invoice.id } : row),
+        } : item);
+      }
       const revision = Math.max(1, previous?.revision || invoice.revision || 0);
       const base: Invoice = {
-        ...invoice,
+        ...invoiceContent,
         status: 'final',
+        postingVersion: 2,
         revision,
         finalizedAt: previous?.finalizedAt || now,
         voidedAt: undefined,
@@ -153,16 +173,31 @@ export function documentsActions({ set, get, uid = randomUid }: DomainContext): 
       const invoices = withInvoiceStatuses(merged, state.payments, state.checks, state.returns, state.adjustments);
       const saved = invoices.find((item) => item.id === next.id) || next;
       const newMovements = inventory.stockMovements.slice(state.stockMovements.length);
+      const accounts = ensureInvoicePostingAccounts(state.accounts);
       const journalEntries = [
         ...state.journalEntries,
-        ...journalForInvoice(next, state.products, newMovements, state.accounts, 'post'),
+        ...journalForInvoice(next, state.products, newMovements, accounts, 'post'),
       ];
-      set({ products: inventory.products, stockMovements: inventory.stockMovements, invoices, journalEntries });
+      set({ accounts, products: inventory.products, stockMovements: inventory.stockMovements, invoices, journalEntries, projects });
       return { ok: true, invoice: saved };
     },
 
     finalizeInvoiceWithPayment: (invoice, payment) => {
       const state = get();
+      if (invoice.kind !== 'sale' || invoice.projectMilestoneId !== undefined) return { ok: false, message: 'فروش سریع فقط برای فاکتور فروش عادی است.' };
+      const walkIn = invoice.customerId === retailWalkInCustomer.id;
+      const existingCustomer = state.customers.find((item) => item.id === invoice.customerId);
+      if (walkIn && existingCustomer?.status === 'archived') return { ok: false, message: 'مشتری گذری بایگانی شده است.' };
+      const newCustomer = walkIn && !existingCustomer ? { ...retailWalkInCustomer } : undefined;
+      if (newCustomer) {
+        const codes = new Set(state.customers.map((item) => item.code));
+        while (codes.has(newCustomer.code)) newCustomer.code += '_';
+      }
+      const customers = newCustomer ? [...state.customers, newCustomer] : state.customers;
+      const receipts = Array.isArray(payment) ? payment : payment ? [payment] : [];
+      if (receipts.length > 2 || new Set(receipts.map((item) => item?.method)).size !== receipts.length) {
+        return { ok: false, message: 'برای هر روش دریافت یک مبلغ ثبت کنید.' };
+      }
       const previous = state.invoices.find((item) => item.id === invoice.id);
       if (previous && previous.status !== 'draft') return { ok: false, message: 'این فاکتور قبلاً قطعی شده است.' };
       const schedule = validateInstallments(invoice);
@@ -170,57 +205,83 @@ export function documentsActions({ set, get, uid = randomUid }: DomainContext): 
       const now = new Date().toISOString();
       const revision = Math.max(1, previous?.revision || invoice.revision || 0);
       const base: Invoice = {
-        ...invoice, status: 'final', revision, finalizedAt: previous?.finalizedAt || now,
+        ...invoice, status: 'final', postingVersion: 2, revision, finalizedAt: previous?.finalizedAt || now,
         voidedAt: undefined, voidReason: undefined, createdAt: previous?.createdAt || invoice.createdAt || now,
         updatedAt: now, auditTrail: previous?.auditTrail || invoice.auditTrail || [],
       };
       const next: Invoice = { ...base, auditTrail: appendAudit(base, 'finalized', revision) };
-      const valid = validatePosting(state.customers, state.products, next, state.invoices);
+      const valid = validatePosting(customers, state.products, next, state.invoices);
       if (!valid.ok) return valid;
       const saleSequence = state.settings.numbering.sale;
       const receiptSequence = state.settings.numbering.receipt;
-      if (invoice.number !== formatDocumentNumber(saleSequence) || (payment && payment.documentNumber !== formatDocumentNumber(receiptSequence))) {
+      if (invoice.number !== formatDocumentNumber(saleSequence) || receipts.some((item, index) => item?.documentNumber !== formatDocumentNumber({ ...receiptSequence, next: receiptSequence.next + index }))) {
         return { ok: false, message: 'شماره اسناد تغییر کرده است؛ فروش را دوباره ثبت کنید.' };
       }
-      if (payment) {
-        if (!['cash', 'card'].includes(payment.method)) return { ok: false, message: 'فروش سریع فقط دریافت نقد یا کارت را می‌پذیرد.' };
-        if (payment.allocations !== undefined || payment.invoiceId !== next.id || payment.customerId !== next.customerId || payment.direction !== 'receipt') {
+      const receiptIds = new Set<string>();
+      for (const payment of receipts) {
+        if (!payment || !['cash', 'card'].includes(payment.method) || payment.checkId) return { ok: false, message: 'فروش سریع فقط دریافت نقد یا کارت را می‌پذیرد.' };
+        if (!validPaymentSettlement(state.accounts, payment.method, payment.settlementAccountId)) return { ok: false, message: 'حساب دریافت با روش تسویه سازگار نیست.' };
+        if (payment.refundOfReturnId !== undefined || payment.returnCredit !== undefined || payment.projectId !== undefined || payment.allocations !== undefined || payment.openingAllocation !== undefined || payment.invoiceId !== next.id || payment.customerId !== next.customerId || payment.direction !== 'receipt') {
           return { ok: false, message: 'مشخصات دریافت با فاکتور فروش همخوانی ندارد.' };
         }
         if (!Number.isFinite(payment.amount) || payment.amount <= 0 || payment.amount > invoiceTotal(next)) {
           return { ok: false, message: 'مبلغ دریافت معتبر نیست.' };
         }
-        if (state.payments.some((item) => item.id === payment.id || item.documentNumber === payment.documentNumber)) {
+        if (!payment.id || receiptIds.has(payment.id) || state.payments.some((item) => item.id === payment.id || item.documentNumber === payment.documentNumber)) {
           return { ok: false, message: 'شناسه یا شماره سند دریافت تکراری است.' };
         }
-        const outstanding = invoiceOutstandingAmount(next, state.payments, state.checks, state.returns, state.adjustments);
-        const reserved = invoiceReservedByPendingChecks(next, state.payments, state.checks);
-        if (payment.amount > outstanding - reserved + 0.0001) return { ok: false, message: 'مبلغ دریافت از مانده آزاد فاکتور بیشتر است.' };
+        receiptIds.add(payment.id);
       }
+      const received = receipts.reduce((sum, item) => sum + item.amount, 0);
+      const outstanding = invoiceOutstandingAmount(next, state.payments, state.checks, state.returns, state.adjustments);
+      const reserved = invoiceReservedByPendingChecks(next, state.payments, state.checks);
+      if (receipts.length && received > outstanding - reserved + 0.0001) return { ok: false, message: 'جمع دریافت‌ها از مانده آزاد فاکتور بیشتر است.' };
+      if (walkIn && Math.abs(received - invoiceTotal(next)) > 0.0001) return { ok: false, message: 'فروش به مشتری گذری باید کامل تسویه شود.' };
       const inventory = applyInvoiceInventory(state.products, state.stockMovements, next, 1, 'finalize');
       if (!inventory.ok) return { ok: false, message: inventory.message };
       const merged = previous
         ? state.invoices.map((item) => item.id === next.id ? next : item)
         : [next, ...state.invoices];
-      const payments = payment ? [payment, ...state.payments] : state.payments;
+      const payments = [...receipts, ...state.payments];
       const invoices = withInvoiceStatuses(merged, payments, state.checks, state.returns, state.adjustments);
       const saved = invoices.find((item) => item.id === next.id) || next;
       const newMovements = inventory.stockMovements.slice(state.stockMovements.length);
+      const accounts = ensureInvoicePostingAccounts(state.accounts);
       const journalEntries = [
         ...state.journalEntries,
-        ...journalForInvoice(next, state.products, newMovements, state.accounts, 'post'),
-        ...(payment ? journalForPayment(payment, state.accounts) : []),
+        ...journalForInvoice(next, state.products, newMovements, accounts, 'post'),
+        ...receipts.flatMap((item) => journalForPayment(item, accounts)),
       ];
       const settings: BusinessSettings = {
         ...state.settings,
         numbering: {
           ...state.settings.numbering,
           sale: { ...saleSequence, next: saleSequence.next + 1 },
-          ...(payment ? { receipt: { ...receiptSequence, next: receiptSequence.next + 1 } } : {}),
+          ...(receipts.length ? { receipt: { ...receiptSequence, next: receiptSequence.next + receipts.length } } : {}),
         },
       };
-      set({ settings, products: inventory.products, stockMovements: inventory.stockMovements, invoices, payments, journalEntries });
+      set({ settings, customers, accounts, products: inventory.products, stockMovements: inventory.stockMovements, invoices, payments, journalEntries });
       return { ok: true, invoice: saved };
+    },
+
+    setPurchaseDueDate: (id, value) => {
+      const state = get();
+      const invoice = state.invoices.find((item) => item.id === id);
+      if (!invoice || invoice.kind !== 'purchase' || !['final', 'partial'].includes(invoice.status) || invoice.installments?.length) {
+        return { ok: false, message: 'امکان تغییر سررسید این فاکتور خرید وجود ندارد.' };
+      }
+      if (typeof value !== 'string') return { ok: false, message: 'تاریخ سررسید معتبر نیست.' };
+      const dueDate = value || undefined;
+      if (dueDate && (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate) || !Number.isFinite(Date.parse(dueDate))
+        || new Date(dueDate).toISOString().slice(0, 10) !== dueDate || dueDate < normalizeDateKey(invoice.date))) {
+        return { ok: false, message: 'سررسید باید تاریخ معتبر و در روز فاکتور یا پس از آن باشد.' };
+      }
+      if (invoice.dueDate === dueDate) return { ok: true, invoice };
+      const revision = Math.max(1, invoice.revision || 1) + 1;
+      const next = { ...invoice, dueDate, revision, updatedAt: new Date().toISOString(),
+        auditTrail: appendAudit(invoice, 'revised', revision, dueDate ? 'تغییر سررسید خرید به ' + dueDate : 'پاک‌کردن سررسید خرید') };
+      set({ invoices: state.invoices.map((item) => item.id === id ? next : item) });
+      return { ok: true, invoice: next };
     },
 
     reviseInvoice: (invoice, reason) => {
@@ -235,12 +296,13 @@ export function documentsActions({ set, get, uid = randomUid }: DomainContext): 
       if (!reason.trim()) return { ok: false, message: 'دلیل ویرایش سند قطعی را وارد کنید.' };
       if (previous.status === 'partial') {
         if (partialInvoiceContentSignature(previous) !== partialInvoiceContentSignature(invoice)) {
-          return { ok: false, message: 'فاکتور بخشی‌تسویه فقط از نظر توضیحات قابل ویرایش است.' };
+          return { ok: false, message: 'در فاکتور بخشی‌تسویه فقط توضیحات و سررسید کلی قابل ویرایش‌اند.' };
         }
         const revision = Math.max(1, previous.revision || 1) + 1;
         const next: Invoice = {
           ...previous,
           notes: invoice.notes,
+          dueDate: invoice.dueDate,
           revision,
           updatedAt: new Date().toISOString(),
           auditTrail: appendAudit(previous, 'revised', revision, reason),
@@ -271,6 +333,7 @@ export function documentsActions({ set, get, uid = randomUid }: DomainContext): 
       const base: Invoice = {
         ...invoice,
         number: previous.number,
+        postingVersion: previous.postingVersion,
         status: previous.status,
         revision,
         finalizedAt: previous.finalizedAt || previous.updatedAt || now,
@@ -454,6 +517,9 @@ export function documentsActions({ set, get, uid = randomUid }: DomainContext): 
       const previous = state.returns.find((item) => item.id === id);
       if (!previous || previous.status !== 'final') {
         return { ok: false, message: 'فقط سند مرجوعی قطعی قابل ابطال است.' };
+      }
+      if (state.payments.some((payment) => payment.refundOfReturnId === id || payment.returnCredit?.returnId === id)) {
+        return { ok: false, message: 'ابتدا استرداد یا تخصیص اعتبار مرتبط را لغو کنید.' };
       }
       if (!reason.trim()) return { ok: false, message: 'دلیل ابطال مرجوعی الزامی است.' };
       const originalInvoice = state.invoices.find((invoice) => invoice.id === previous.originalInvoiceId);

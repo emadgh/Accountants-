@@ -2,8 +2,8 @@ import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import type { AccountAdjustment, CheckRecord, Customer, CustomerLedgerEntry, Invoice, Payment, PaymentDirection, ReturnDocument, ReturnItem } from './types';
 import { normalizeStoredDate } from './standards';
-import { paymentAllocations, paymentsByInvoice, paymentShare } from './payment-allocations';
-import { balanceClosureLabels, closedInvoiceAmount } from './balance-closures';
+import { PAYMENT_EPSILON, paymentAllocations, paymentsByInvoice, paymentShare } from './payment-allocations';
+import { balanceClosureLabels, closedInvoiceAmount, creditClosureLabels } from './balance-closures';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -91,8 +91,8 @@ export function returnDocumentAmount(
     const netUnit = sourceQty > 0 ? invoiceLineNet(originalItem) / sourceQty : 0;
     return sum + Number(item.qty || 0) * netUnit;
   }, 0);
-  const factor = invoiceTotal(originalInvoice) / originalSubtotal;
-  return Math.min(invoiceTotal(originalInvoice), Math.max(0, rawReturn * factor));
+  const total = invoiceTotal(originalInvoice);
+  return Math.min(total, Math.max(0, total * (rawReturn / originalSubtotal)));
 }
 
 export function returnedQuantityForItem(
@@ -126,16 +126,41 @@ export function paymentIsEffective(payment: Payment, checks: CheckRecord[]) {
 }
 
 export function effectivePaymentAmount(payment: Payment, checks: CheckRecord[]) {
-  return paymentIsEffective(payment, checks) ? Number(payment.amount || 0) : 0;
+  return payment.method !== 'return-credit' && paymentIsEffective(payment, checks) ? Number(payment.amount || 0) : 0;
 }
 
-export function settledForInvoice(invoice: Pick<Invoice, 'id' | 'kind'>, payments: Payment[], checks: CheckRecord[]) {
+export function checkPaymentEvents(payment: Payment, check?: CheckRecord) {
+  const documentDate = normalizeDateKey(payment.date);
+  let effective = false;
+  const history = check?.statusHistory;
+  return (Array.isArray(history) ? history : []).flatMap((event) => {
+    if (!event || typeof event.date !== 'string') return [];
+    const { date, status } = event;
+    const cleared = status === 'cleared';
+    if (cleared === effective) return [];
+    effective = cleared;
+    return [{ date: date < documentDate ? documentDate : date, cleared }];
+  });
+}
+
+export function paidForInvoice(invoice: Pick<Invoice, 'id' | 'kind'>, payments: Payment[], checks: CheckRecord[]) {
   const expected = expectedPaymentDirection(invoice);
   return (paymentsByInvoice(payments).get(invoice.id) || [])
-    .filter((payment) => resolvedPaymentDirection(payment, invoice) === expected)
+    .filter((payment) => !payment.refundOfReturnId && resolvedPaymentDirection(payment, invoice) === expected)
     .reduce((sum, payment) => sum + (paymentIsEffective(payment, checks) ? paymentShare(payment, invoice.id) : 0), 0);
 }
 
+export function refundedForInvoice(invoiceId: string, payments: Payment[]) {
+  return (paymentsByInvoice(payments).get(invoiceId) || []).reduce((sum, payment) => sum + (payment.refundOfReturnId ? payment.amount : 0), 0);
+}
+
+export function returnCreditsUsedFrom(invoiceId: string, payments: Payment[]) {
+  return (paymentsByInvoice(payments).get(invoiceId) || []).reduce((sum, payment) => sum + (payment.returnCredit?.sourceInvoiceId === invoiceId ? payment.amount : 0), 0);
+}
+
+export function settledForInvoice(invoice: Pick<Invoice, 'id' | 'kind'>, payments: Payment[], checks: CheckRecord[]) {
+  return Math.max(0, paidForInvoice(invoice, payments, checks) - refundedForInvoice(invoice.id, payments) - returnCreditsUsedFrom(invoice.id, payments));
+}
 export function invoiceOutstandingAmount(
   invoice: Invoice,
   payments: Payment[],
@@ -143,10 +168,14 @@ export function invoiceOutstandingAmount(
   returns: ReturnDocument[] = [],
   adjustments: readonly AccountAdjustment[] = []
 ) {
+  return Math.max(0, invoiceNetDue(invoice, returns, adjustments) - settledForInvoice(invoice, payments, checks));
+}
+
+export function invoiceNetDue(invoice: Invoice, returns: ReturnDocument[] = [], adjustments: readonly AccountAdjustment[] = []) {
   const returned = returns
     .filter((document) => document.originalInvoiceId === invoice.id && document.status === 'final')
     .reduce((sum, document) => sum + Number(document.totalAmount || 0), 0);
-  return Math.max(0, invoiceTotal(invoice) - returned - settledForInvoice(invoice, payments, checks) - closedInvoiceAmount(invoice.id, adjustments));
+  return Math.max(0, invoiceTotal(invoice) - returned - closedInvoiceAmount(invoice.id, adjustments));
 }
 
 export function invoiceReservedByPendingChecks(invoice: Pick<Invoice, 'id'>, payments: Payment[], checks: CheckRecord[]) {
@@ -192,18 +221,20 @@ export function buildCustomerLedger(
     .forEach((item) => {
       const amount = Number(item.amount || 0);
       const closure = item.closure;
+      const creditClosure = item.creditClosure;
+      const closureLabel = creditClosure ? creditClosureLabels[creditClosure.kind] : closure ? balanceClosureLabels[closure.kind] : '';
       const invoice = closure && invoices.find((entry) => entry.id === closure.invoiceId);
       entries.push({
         id: item.id,
         customerId: customer.id,
         date: item.date,
         sortKey: `${normalizeDateKey(item.date)}|${item.createdAt || item.id}`,
-        kind: closure ? 'balance-closure' : 'adjustment',
-        title: closure ? (closure.reversalOf ? 'برگشت · ' : '') + balanceClosureLabels[closure.kind] : amount >= 0 ? 'اصلاحیه بدهکار' : 'اصلاحیه بستانکار',
+        kind: closureLabel ? 'balance-closure' : 'adjustment',
+        title: closureLabel ? ((closure ?? creditClosure)?.reversalOf ? 'برگشت · ' : '') + closureLabel : amount >= 0 ? 'اصلاحیه بدهکار' : 'اصلاحیه بستانکار',
         reference: invoice?.number || item.id,
         invoiceId: invoice?.id,
         invoiceKind: invoice?.kind,
-        adjustmentId: closure ? item.id : undefined,
+        adjustmentId: closureLabel ? item.id : undefined,
         debit: amount > 0 ? amount : 0,
         credit: amount < 0 ? Math.abs(amount) : 0,
         nominalAmount: Math.abs(amount),
@@ -303,7 +334,7 @@ export function buildCustomerLedger(
 
   const linkedCheckIds = new Set<string>();
   payments
-    .filter((payment) => payment.customerId === customer.id)
+    .filter((payment) => payment.customerId === customer.id && payment.method !== 'return-credit')
     .forEach((payment) => {
       const allocations = paymentAllocations(payment);
       const invoice = allocations.length === 1 ? invoices.find((item) => item.id === allocations[0].invoiceId) : undefined;
@@ -313,13 +344,14 @@ export function buildCustomerLedger(
       const check = payment.checkId ? checks.find((item) => item.id === payment.checkId) : undefined;
       if (payment.checkId) linkedCheckIds.add(payment.checkId);
 
-      entries.push({
+      const base = {
         id: `payment_${payment.id}`,
         customerId: customer.id,
         date: payment.date,
         sortKey: `${normalizeDateKey(payment.date)}|${payment.id}`,
-        kind: direction === 'receipt' ? 'receipt' : 'payment',
-        title: payment.method === 'check'
+        kind: direction === 'receipt' ? 'receipt' as const : 'payment' as const,
+        title: payment.refundOfReturnId ? direction === 'payment' ? 'استرداد وجه مرجوعی فروش' : 'استرداد وجه مرجوعی خرید'
+          : payment.method === 'check'
           ? direction === 'receipt' ? 'چک دریافتی' : 'چک پرداختی'
           : direction === 'receipt' ? 'دریافت' : 'پرداخت',
         reference: payment.reference || check?.number || payment.id,
@@ -332,6 +364,17 @@ export function buildCustomerLedger(
         paymentId: payment.id,
         invoiceId: invoice?.id,
         invoiceKind: invoice?.kind,
+      };
+      const events = payment.method === 'check' ? checkPaymentEvents(payment, check) : [];
+      if (!events.length) entries.push(base);
+      else events.forEach(({ date, cleared }, index) => {
+        const isDebit = (direction === 'payment') === cleared;
+        entries.push({ ...base, id: `${base.id}_${index}`, date,
+          sortKey: `${date}|${payment.id}|${String(index).padStart(6, '0')}`,
+          title: cleared ? base.title + ' · وصول / پاس‌شده' : 'برگشت اثر چک',
+          debit: isDebit ? nominalAmount : 0, credit: isDebit ? 0 : nominalAmount,
+          status: cleared ? 'cleared' : 'bounced', effective: true,
+        });
       });
     });
 
@@ -360,7 +403,7 @@ export function buildCustomerLedger(
   let balance = 0;
   return sorted.map((entry) => {
     balance += Number(entry.debit || 0) - Number(entry.credit || 0);
-    return { ...entry, balance };
+    return { ...entry, balance: Math.abs(balance) < PAYMENT_EPSILON ? 0 : balance };
   });
 }
 
@@ -391,7 +434,7 @@ export function customerNetBalance(
 }
 
 export function todayFa() {
-  return new Intl.DateTimeFormat('fa-IR-u-ca-persian', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  return new Intl.DateTimeFormat('fa-IR-u-ca-persian', { timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 }
 
 export function nowFa() {

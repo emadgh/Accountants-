@@ -1,6 +1,8 @@
 import {
   buildOpeningJournal,
-  normalizeAccounts
+  normalizeAccounts,
+  ensureInvoicePostingAccounts,
+  ensureProjectMaterialAccount
 } from '../accounting';
 import { createEmptyAccountingData } from '../data';
 import { isInvoicePaperSize, isInvoiceTemplateId } from '../invoice-templates';
@@ -103,7 +105,7 @@ export function normalizeImportedPayments(data: Pick<AccountingData, 'payments' 
     const invoice = payment.invoiceId ? data.invoices.find((item) => item.id === payment.invoiceId) : undefined;
     return {
       ...payment,
-      direction: invoice ? expectedPaymentDirection(invoice) : resolvedPaymentDirection(payment),
+      direction: invoice && !payment.refundOfReturnId ? expectedPaymentDirection(invoice) : resolvedPaymentDirection(payment),
     };
   });
 }
@@ -165,7 +167,9 @@ export function normalizeAccountingData(data: AccountingData): AccountingData {
     ...movement,
     date: movement.date === 'ابتدای دوره' ? movement.date : normalizeStoredDate(movement.date),
   }));
-  const accounts = normalizeAccounts(data.accounts || []);
+  const baseAccounts = normalizeAccounts(data.accounts || []);
+  const postingAccounts = invoices.some((invoice) => invoice.postingVersion === 2) ? ensureInvoicePostingAccounts(baseAccounts) : baseAccounts;
+  const accounts = stockMovements.some((movement) => movement.projectId) ? ensureProjectMaterialAccount(postingAccounts) : postingAccounts;
   const journalEntries = (data.journalEntries || []).map((entry) => ({
     ...entry,
     date: entry.date === 'ابتدای دوره' ? entry.date : normalizeStoredDate(entry.date),

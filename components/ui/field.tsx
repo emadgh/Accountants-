@@ -6,12 +6,12 @@ export function Field({ label, children, className = '', id, error, description 
   const controlId = id || generated;
   const describedBy = [description ? `${controlId}-description` : '', error ? `${controlId}-error` : ''].filter(Boolean).join(' ') || undefined;
   const control = isValidElement(children) ? cloneElement(children as ReactElement<Record<string, unknown>>, { id: controlId, 'aria-invalid': !!error, 'aria-describedby': describedBy }) : children;
-  return <label htmlFor={controlId} data-invalid={!!error || undefined} className={'flex flex-col gap-1.5 ' + className}>
-    <span className="block text-xs font-bold text-slate-600">{label}</span>
+  return <div data-field="" data-invalid={!!error || undefined} className={'flex flex-col gap-1.5 ' + className}>
+    <label htmlFor={controlId} className="block text-xs font-bold text-slate-600">{label}</label>
     {control}
     {description && <span id={`${controlId}-description`} className="text-xs text-slate-500">{description}</span>}
     {error && <span id={`${controlId}-error`} role="alert" className="text-xs text-rose-600">{error}</span>}
-  </label>;
+  </div>;
 }
 
 export function FieldGroup({ children, className = '' }: { children: ReactNode; className?: string }) {

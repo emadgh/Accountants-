@@ -31,15 +31,33 @@ export function quoteReservationItems(data: ReservationData, quote: Quote, now =
 }
 export function reservedStock(data: ReservationData, productId: string, now = new Date(), excludeQuoteId?: string) {
   if (data.products.find((item) => item.id === productId)?.kind !== 'product') return 0;
-  return data.quotes.filter((quote) => quote.id !== excludeQuoteId)
-    .flatMap((quote) => quoteReservationItems(data, quote, now))
-    .filter((item) => item.productId === productId)
-    .reduce((sum, item) => sum + Number(item.qty), 0);
+  return reservedStockByProduct(data, now, excludeQuoteId).get(productId) ?? 0;
+}
+
+function reservedStockByProduct(data: ReservationData, now: Date, excludeQuoteId?: string) {
+  const reservations = new Map<string, number>();
+  for (const quote of data.quotes) {
+    if (quote.id === excludeQuoteId) continue;
+    for (const item of quoteReservationItems(data, quote, now)) {
+      if (!item.productId) continue;
+      reservations.set(item.productId, (reservations.get(item.productId) ?? 0) + Number(item.qty));
+    }
+  }
+  return reservations;
 }
 export function inventoryAvailability(data: ReservationData, productId: string, now = new Date(), excludeQuoteId?: string) {
   const physical = Number(data.products.find((item) => item.id === productId)?.stock || 0);
   const reserved = reservedStock(data, productId, now, excludeQuoteId);
   return { physical, reserved, available: physical - reserved };
+}
+
+export function inventoryAvailabilityByProduct(data: ReservationData, now = new Date()) {
+  const reservations = reservedStockByProduct(data, now);
+  return new Map(data.products.filter((product) => product.kind === 'product').map((product) => {
+    const physical = Number(product.stock || 0);
+    const reserved = reservations.get(product.id) ?? 0;
+    return [product.id, { physical, reserved, available: physical - reserved }];
+  }));
 }
 export function validateQuoteReservation(quote: Quote, data: ReservationData, now = new Date()): string | undefined {
   if (!['draft', 'issued', 'accepted', 'rejected', 'converted', 'cancelled', 'expired'].includes(quote.status)) return 'وضعیت پیش‌فاکتور معتبر نیست.';

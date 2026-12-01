@@ -1,14 +1,18 @@
 'use client';
 
-import { Children, createContext, isValidElement, useContext, useLayoutEffect, useState } from 'react';
+import { Children, createContext, isValidElement, useContext, useId, useLayoutEffect, useState } from 'react';
 import type { Dispatch, ReactNode, SetStateAction } from 'react';
-import { usePathname } from 'next/navigation';
+import { usePathname, useSearchParams } from 'next/navigation';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlignJustify, LogOut, Menu, Rows2, Rows3, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { getViewForPathname } from '@/components/app-routes';
+import { sidebarGroups } from '@/lib/app-features';
 import type { TableDensity } from '@/components/ui/data-table';
 
 type NavbarContent = {
+  owner: string;
+  pathname: string;
   actionKey: string;
   title: ReactNode;
   subtitle?: ReactNode;
@@ -17,6 +21,7 @@ type NavbarContent = {
 };
 
 const NavbarContext = createContext<Dispatch<SetStateAction<NavbarContent | null>> | null>(null);
+const routeLabels = new Map(sidebarGroups.flatMap((group) => group.items.map(({ key, label }) => [key, label] as const)));
 
 type ActionSignatureProps = {
   children?: ReactNode;
@@ -65,6 +70,10 @@ export function AppNavbar({
   onTableDensityToggle: () => void;
 }) {
   const [navbarContent, setNavbarContent] = useState<NavbarContent | null>(null);
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const content = navbarContent?.pathname === pathname ? navbarContent : null;
+  const title = content?.title ?? routeLabels.get(getViewForPathname(pathname, params.toString()));
 
   return (
     <>
@@ -79,12 +88,12 @@ export function AppNavbar({
               )}
               <div className="hidden shrink-0 border-l border-slate-200 pl-3 text-xs font-black text-slate-400 sm:block">حسابداری</div>
               <div className="min-w-0 flex-1">
-                {navbarContent && (
+                {title && (
                   <div className="flex min-w-0 items-center gap-2">
-                    {navbarContent.leading && <div className="flex shrink-0 items-center gap-2">{navbarContent.leading}</div>}
+                    {content?.leading && <div className="flex shrink-0 items-center gap-2">{content.leading}</div>}
                     <div className="min-w-0">
-                      <h1 className="truncate text-lg font-black text-slate-950 sm:text-xl">{navbarContent.title}</h1>
-                      {navbarContent.subtitle && <div className="mt-0.5 truncate text-xs text-slate-500 sm:text-sm">{navbarContent.subtitle}</div>}
+                      <h1 className="truncate text-lg font-black text-slate-950 sm:text-xl">{title}</h1>
+                      {content?.subtitle && <div className="mt-0.5 truncate text-xs text-slate-500 sm:text-sm">{content.subtitle}</div>}
                     </div>
                   </div>
                 )}
@@ -93,16 +102,16 @@ export function AppNavbar({
 
             <div className="order-3 flex min-w-0 w-full flex-wrap items-center gap-2 empty:hidden sm:order-none sm:w-auto sm:flex-1 sm:justify-end">
               <AnimatePresence initial={false} mode="wait">
-                {navbarContent?.actions && (
+                {content?.actions && (
                   <motion.div
-                    key={navbarContent.actionKey}
+                    key={content.actionKey}
                     initial={{ opacity: 0, y: 6 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -4, pointerEvents: 'none', transition: { duration: 0.14 } }}
                     transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
                     className="flex flex-wrap items-center gap-2"
                   >
-                    {navbarContent.actions}
+                    {content.actions}
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -151,12 +160,17 @@ export function AppNavbarContent({
 }) {
   const setNavbarContent = useContext(NavbarContext);
   const pathname = usePathname();
+  const owner = useId();
   const actionKey = `${pathname}:${getActionSignature(actions)}`;
 
   useLayoutEffect(() => {
     if (!setNavbarContent) return;
-    setNavbarContent({ actionKey, title, subtitle, leading, actions });
-  }, [setNavbarContent, actionKey, title, subtitle, leading, actions]);
+    setNavbarContent({ owner, pathname, actionKey, title, subtitle, leading, actions });
+  }, [setNavbarContent, owner, pathname, actionKey, title, subtitle, leading, actions]);
+
+  useLayoutEffect(() => () => {
+    setNavbarContent?.((current) => current?.owner === owner ? null : current);
+  }, [setNavbarContent, owner]);
 
   return null;
 }

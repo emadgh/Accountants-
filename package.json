@@ -25,6 +25,7 @@
     "clsx": "2.1.1",
     "cmdk": "^1.1.1",
     "fflate": "^0.8.3",
+    "html-to-image": "1.11.13",
     "lucide-react": "1.48.0",
     "motion": "^13.4.6",
     "next": "16.3.6",

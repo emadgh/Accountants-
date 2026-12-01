@@ -11,15 +11,19 @@ export default function NewSalePage() {
   const navigation = useAccountingNavigation();
   const invoiceId = searchParams.get('invoiceId');
   const projectId = searchParams.get('projectId');
+  const milestoneId = searchParams.get('milestoneId');
+  const customerId = searchParams.get('customerId');
   const mode = invoiceId && searchParams.get('mode') !== 'edit' ? 'view' : 'edit';
   const returnTo = invoiceReturnHref(searchParams.get('returnTo'));
 
   return (
     <InvoiceEditor
-      key={`sale:${invoiceId || 'new'}:${projectId || ''}`}
+      key={`sale:${invoiceId || 'new'}:${projectId || ''}:${milestoneId || ''}:${customerId || ''}`}
       kind="sale"
       invoiceId={invoiceId}
       projectId={projectId}
+      milestoneId={milestoneId}
+      customerId={customerId}
       mode={mode}
       returnTo={returnTo}
       backLabel={invoiceBackLabel(returnTo)}

@@ -13,7 +13,7 @@ import { quoteExpired, quoteReservationItems } from '@/lib/domain/quote-reservat
 import { AppNavbarContent } from '@/components/app-navbar';
 import { buildViewHref, installmentHref, withInvoiceReturn } from '@/components/app-routes';
 import { requestPageLeave, useLeaveConfirmation } from '@/hooks/use-leave-confirmation';
-import { UnsavedChangesBadge } from '@/components/ui/unsaved-changes';
+import { InvoiceToolsPanel } from '@/components/invoice-tools-panel';
 import { NumberEdit } from '@/components/forms/document-number-edit';
 import { PartyPicker } from '@/components/forms/party-picker';
 import { InvoicePaymentDialog } from '@/components/invoice-payment-dialog';
@@ -23,23 +23,25 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { FormattedInput, formatCardNumber, formatIranIban, formatPostalCode, type TextInputFormat } from '@/components/ui/formatted-input';
+import { FormattedInput, formatPostalCode } from '@/components/ui/formatted-input';
+import { AmountLine, CardNumberLine, EditableArea, EditableText, hasText, InfoLine, MiniEdit } from '@/components/forms/invoice-paper-fields';
 import { JalaliDatePicker } from '@/components/ui/jalali-date-picker';
 import { Panel } from '@/components/ui/panel';
 import { confirmDialog, notify, promptDialog } from '@/lib/feedback';
+import { canCopyInvoiceImage, copyInvoiceImage, downloadInvoiceImage } from '@/lib/invoice-image';
 import { INVOICE_PAPER_SIZES, INVOICE_TEMPLATES } from '@/lib/invoice-templates';
 import { formatPersianDate, todayIso } from '@/lib/standards';
 import { flushAccountingPersistence, isAccountingPersistencePending } from '@/lib/storage';
 import { useAccountingStore } from '@/lib/store';
 import type { Customer, Invoice, InvoiceItem, InvoiceKind, InvoicePaperSize, InvoiceTemplateId, Project } from '@/lib/types';
 import { buildCustomerLedger, invoiceLineDiscount, invoiceLineGross, invoiceLineNet, invoiceOutstandingAmount, invoiceTotal, money, numberToPersianWords, settledForInvoice, uid } from '@/lib/utils';
-import { ArrowDownToLine, ArrowRight, Ban, CheckCircle2, Copy, Edit3, Eye, History, Plus, Printer, Save, Trash2 } from 'lucide-react';
+import { ArrowDownToLine, ArrowRight, Ban, CheckCircle2, ClipboardCopy, Copy, Edit3, Eye, History, Plus, Printer, Save, Trash2 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { createPortal } from 'react-dom';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import toolStyles from './invoice-tools.module.css';
 
-function blankInvoice(kind: InvoiceKind, customerName = '', number = '', businessProfileId = '', templateId: InvoiceTemplateId = 'classic', paperSize: InvoicePaperSize = 'A4', project?: Project, projectCustomer?: Customer): Invoice {
+function blankInvoice(kind: InvoiceKind, customerName = '', number = '', businessProfileId = '', templateId: InvoiceTemplateId = 'classic', paperSize: InvoicePaperSize = 'A4', project?: Project, initialCustomer?: Customer, stage?: NonNullable<Project['milestones']>[number]): Invoice {
   const now = new Date().toISOString();
   return {
     id: uid('inv'),
@@ -50,8 +52,9 @@ function blankInvoice(kind: InvoiceKind, customerName = '', number = '', busines
     kind,
     status: 'draft',
     date: todayIso(),
-    customerId: kind === 'sale' ? projectCustomer?.id || '' : '', customerName: kind === 'sale' ? projectCustomer?.name || customerName : customerName, customerPhone: kind === 'sale' ? projectCustomer?.phone || '' : '', customerAddress: kind === 'sale' ? projectCustomer?.address || '' : '', customerNationalId: kind === 'sale' ? projectCustomer?.nationalId || '' : '', customerEconomicCode: kind === 'sale' ? projectCustomer?.economicCode || '' : '', customerPostalCode: kind === 'sale' ? projectCustomer?.postalCode || '' : '',
-    items: [{ id: uid('row'), description: '', details: '', unit: 'عدد', qty: 1, unitPrice: 0, discount: 0 }],
+    customerId: initialCustomer?.id || '', customerName: initialCustomer?.name || customerName, customerPhone: initialCustomer?.phone || '', customerAddress: initialCustomer?.address || '', customerNationalId: initialCustomer?.nationalId || '', customerEconomicCode: initialCustomer?.economicCode || '', customerPostalCode: initialCustomer?.postalCode || '',
+    items: [{ id: uid('row'), description: stage?.title || '', details: '', unit: 'عدد', qty: 1, unitPrice: stage?.billingAmount ?? 0, discount: 0 }],
+    ...(stage ? { projectMilestoneId: stage.id } : {}),
     discount: 0, tax: 0, shipping: 0, notes: '', ...(project ? { projectId: project.id } : {}), createdAt: now, updatedAt: now,
   };
 }
@@ -60,21 +63,25 @@ function InvoiceAmount({ value, empty = false }: { value: number; empty?: boolea
   return <span className="invoice-violet-amount" dir="ltr">{empty ? '' : money(value)}</span>;
 }
 
-export function InvoiceEditor({ kind, invoiceId, projectId, mode, returnTo, backLabel = 'بازگشت', onRequestEdit, onBack }: { kind: InvoiceKind; invoiceId?: string | null; projectId?: string | null; mode: 'view' | 'edit'; returnTo?: string; backLabel?: string; onRequestEdit?: () => void; onBack?: () => void }) {
+export function InvoiceEditor({ kind, invoiceId, projectId, milestoneId, customerId, mode, returnTo, backLabel = 'بازگشت', onRequestEdit, onBack }: { kind: InvoiceKind; invoiceId?: string | null; projectId?: string | null; milestoneId?: string | null; customerId?: string | null; mode: 'view' | 'edit'; returnTo?: string; backLabel?: string; onRequestEdit?: () => void; onBack?: () => void }) {
   const router = useRouter();
   const reservationNow = useReservationClock();
   const submission = useAsyncSubmission();
   const { invoices, quotes, customers, projects, products, payments, checks, adjustments, returns, settings, upsertCustomer, reserveDocumentNumber, saveInvoiceDraft, setInvoiceTemplate, setInvoicePaperSize, finalizeInvoice, reviseInvoice, voidInvoice } = useAccountingStore(useShallow((state) => ({ invoices: state.invoices, quotes: state.quotes, customers: state.customers, projects: state.projects, products: state.products, payments: state.payments, checks: state.checks, adjustments: state.adjustments, returns: state.returns, settings: state.settings, upsertCustomer: state.upsertCustomer, reserveDocumentNumber: state.reserveDocumentNumber, saveInvoiceDraft: state.saveInvoiceDraft, setInvoiceTemplate: state.setInvoiceTemplate, setInvoicePaperSize: state.setInvoicePaperSize, finalizeInvoice: state.finalizeInvoice, reviseInvoice: state.reviseInvoice, voidInvoice: state.voidInvoice })));
   const initialProject = projectId ? projects.find((item) => item.id === projectId) : undefined;
-  const initialProjectCustomer = initialProject ? customers.find((item) => item.id === initialProject.customerId) : undefined;
+  const initialStage = kind === 'sale' ? initialProject?.milestones?.find((item) => item.id === milestoneId) : undefined;
+  const initialCustomerId = (kind === 'sale' ? initialProject?.customerId : undefined) || customerId;
+  const initialCustomer = customers.find((item) => item.id === initialCustomerId);
   const selectedInvoice = useMemo(() => invoices.find((i) => i.id === invoiceId && i.kind === kind), [invoices, invoiceId, kind]);
-  const [invoice, setInvoice] = useState<Invoice>(() => selectedInvoice ? structuredClone(selectedInvoice) : blankInvoice(kind, '', '', '', settings.defaultInvoiceTemplateId, settings.defaultInvoicePaperSize, initialProject, initialProjectCustomer));
+  const [invoice, setInvoice] = useState<Invoice>(() => selectedInvoice ? structuredClone(selectedInvoice) : blankInvoice(kind, '', '', '', settings.defaultInvoiceTemplateId, settings.defaultInvoicePaperSize, initialProject, initialCustomer, initialStage));
   const draftBaseline = useRef(draftSignature(invoice));
   const linkedQuote = quotes.find((quote) => quote.linkedInvoiceId === invoice.id || quote.id === invoice.quoteId);
   const existing = useMemo(() => invoices.find((item) => item.id === invoice.id), [invoices, invoice.id]);
   const [savedFlash, setSavedFlash] = useState(false);
   const [paymentAction, setPaymentAction] = useState<{ documentNumber: string } | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const paperRef = useRef<HTMLDivElement>(null);
+  const [imageAction, setImageAction] = useState<'download' | 'copy' | null>(null);
   const [previewLayout, setPreviewLayout] = useState<{ templateId: InvoiceTemplateId; paperSize: InvoicePaperSize } | null>(null);
   const [showFields, setShowFields] = useState(mode === 'edit');
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -92,10 +99,10 @@ export function InvoiceEditor({ kind, invoiceId, projectId, mode, returnTo, back
       return;
     }
     if (invoiceId) return;
-    const blank = blankInvoice(kind, '', reserveDocumentNumber(kind), settings.defaultBusinessProfileId, settings.defaultInvoiceTemplateId, settings.defaultInvoicePaperSize, initialProject, initialProjectCustomer);
+    const blank = blankInvoice(kind, '', reserveDocumentNumber(kind), settings.defaultBusinessProfileId, settings.defaultInvoiceTemplateId, settings.defaultInvoicePaperSize, initialProject, initialCustomer, initialStage);
     draftBaseline.current = draftSignature(blank);
     setInvoice(blank);
-  }, [selectedInvoice?.id, invoiceId, kind, projectId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedInvoice?.id, invoiceId, kind, projectId, initialStage?.id, initialCustomer?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (isAccountingPersistencePending() && mode !== 'view') return;
@@ -210,13 +217,14 @@ export function InvoiceEditor({ kind, invoiceId, projectId, mode, returnTo, back
 
   const chooseProject = (id: string) => {
     if (!canEdit || isPartial) return;
-    if (!id) return patch('projectId', undefined);
+    if (!id) return setInvoice((current) => ({ ...current, projectId: undefined, projectMilestoneId: undefined }));
     const project = projects.find((item) => item.id === id);
     if (!project) return;
     const projectCustomer = customers.find((item) => item.id === project.customerId);
     setInvoice((current) => ({
       ...current,
       projectId: project.id,
+      projectMilestoneId: current.projectId === project.id ? current.projectMilestoneId : undefined,
       ...(invoice.kind === 'sale' && projectCustomer ? {
         customerId: projectCustomer.id,
         customerName: projectCustomer.name,
@@ -317,6 +325,29 @@ export function InvoiceEditor({ kind, invoiceId, projectId, mode, returnTo, back
   const previewPrint = () => {
     setPreviewLayout({ templateId: invoice.templateId, paperSize });
     setPreviewOpen(true);
+  };
+
+  const exportImage = async (action: 'download' | 'copy') => {
+    const paper = paperRef.current;
+    if (!previewOpen || !paper || imageAction || submission.busy) return;
+    if (action === 'copy' && !canCopyInvoiceImage()) {
+      notify('کپی تصویر در این مرورگر یا اتصال در دسترس نیست. از «ذخیره JPG» استفاده کنید.', 'error');
+      return;
+    }
+
+    setImageAction(action);
+    try {
+      if (action === 'download') {
+        await downloadInvoiceImage(paper, invoice.number);
+      } else {
+        await copyInvoiceImage(paper);
+        notify('تصویر فاکتور کپی شد.', 'success');
+      }
+    } catch {
+      notify(action === 'download' ? 'ساخت فایل JPG انجام نشد. دوباره تلاش کنید.' : 'کپی تصویر انجام نشد. می‌توانید فایل JPG را ذخیره کنید.', 'error');
+    } finally {
+      setImageAction(null);
+    }
   };
 
   const print = () => submission.run(async () => {
@@ -433,14 +464,16 @@ export function InvoiceEditor({ kind, invoiceId, projectId, mode, returnTo, back
   const editor = <div dir="rtl" className={'invoice-editor-root invoice-editor-layout space-y-4' + (previewOpen ? ' invoice-preview-active' : '') + (paperPrintView ? ' invoice-print-view' : '')}>
     <div className="invoice-editor-alert screen-only empty:hidden"><AccountingRecoveryNotice /></div>
     <style>{`@media print { @page { size: ${paperSize} portrait; margin: ${paperSize === 'A5' ? '5mm' : '8mm 8mm 10mm'}; } }`}</style>
-    {previewOpen ? <div className="invoice-preview-toolbar screen-only" data-paper-size={paperSize}>
-      <Button variant="outline" onClick={() => setPreviewOpen(false)}><ArrowRight className="h-4 w-4" /> بازگشت به فاکتور</Button>
-      <select className="h-9 rounded-xl border border-slate-200 bg-white px-2 text-sm" value={templateId} aria-label="قالب پیش‌نمایش" onChange={(event) => setPreviewLayout({ templateId: event.target.value as InvoiceTemplateId, paperSize })}>
+    {previewOpen ? <div className="invoice-preview-toolbar screen-only" data-paper-size={paperSize} aria-busy={!!imageAction}>
+      <Button variant="outline" disabled={!!imageAction} onClick={() => setPreviewOpen(false)}><ArrowRight className="h-4 w-4" /> بازگشت به فاکتور</Button>
+      <select className="h-9 rounded-xl border border-slate-200 bg-white px-2 text-sm" value={templateId} disabled={!!imageAction} aria-label="قالب پیش‌نمایش" onChange={(event) => setPreviewLayout({ templateId: event.target.value as InvoiceTemplateId, paperSize })}>
         {INVOICE_TEMPLATES.map((template) => <option key={template.id} value={template.id}>{template.label}</option>)}
       </select>
-      <InvoicePaperSizeSelect value={paperSize} onChange={(size) => setPreviewLayout({ templateId, paperSize: size })} />
+      <InvoicePaperSizeSelect value={paperSize} disabled={!!imageAction} onChange={(size) => setPreviewLayout({ templateId, paperSize: size })} />
       <div className="flex flex-wrap gap-2">
-        <Button disabled={submission.busy} onClick={print}><Printer className="h-4 w-4" /> {canEdit && isDraft ? 'ثبت نهایی و چاپ' : 'چاپ'}</Button>
+        <Button variant="outline" disabled={submission.busy || !!imageAction} onClick={() => void exportImage('download')}><ArrowDownToLine className="h-4 w-4" /> {imageAction === 'download' ? 'در حال ساخت JPG…' : 'ذخیره JPG'}</Button>
+        <Button variant="outline" disabled={submission.busy || !!imageAction} onClick={() => void exportImage('copy')}><ClipboardCopy className="h-4 w-4" /> {imageAction === 'copy' ? 'در حال کپی…' : 'کپی تصویر'}</Button>
+        <Button disabled={submission.busy || !!imageAction} onClick={print}><Printer className="h-4 w-4" /> {canEdit && isDraft ? 'ثبت نهایی و چاپ' : 'چاپ'}</Button>
       </div>
     </div> : <AppNavbarContent
       title={`${isReadOnly ? 'نمایش' : isPartial ? 'ویرایش محدود' : existing ? 'ویرایش' : 'ثبت'} فاکتور ${invoice.kind === 'sale' ? 'فروش' : 'خرید'}`}
@@ -456,13 +489,7 @@ export function InvoiceEditor({ kind, invoiceId, projectId, mode, returnTo, back
     {isDraft && linkedQuote?.reserveStock && <Alert className="invoice-editor-alert screen-only mx-auto max-w-[210mm]"><AlertDescription>{quoteReservationItems({ products, quotes, invoices }, linkedQuote, reservationNow).length ? 'کالاهای این پیش‌نویس تا ' + formatPersianDate(linkedQuote.validUntil || '') + ' رزرو هستند؛ با قطعی‌شدن، رزرو به خروج کالا تبدیل می‌شود.' : quoteExpired(linkedQuote, reservationNow) ? 'اعتبار رزرو تمام شده است؛ ثبت قطعی به موجودی قابل فروش فعلی وابسته است.' : 'رزرو این پیش‌نویس لغو شده است؛ ثبت قطعی به موجودی قابل فروش فعلی وابسته است.'}</AlertDescription></Alert>}
     {isSettled && <Alert className="invoice-editor-alert screen-only mx-auto max-w-[210mm] rounded-xl border-emerald-200 bg-emerald-50 text-emerald-900"><AlertDescription>این فاکتور تسویه شده است و ویرایش آن غیرفعال است.</AlertDescription></Alert>}
 
-    {!previewOpen && <Panel padding="sm" className="invoice-editor-tools screen-only mx-auto w-full max-w-[210mm]" spotlight={false}>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
-        <div><div className="text-sm font-black text-slate-900">ابزارهای فاکتور</div><div className="text-xs text-slate-500">شماره {invoice.number || 'جدید'} · {statusLabel}</div></div>
-        <UnsavedChangesBadge visible={hasUnsavedChanges} />
-        {savedFlash && <span className="flex items-center gap-1 text-xs font-bold text-emerald-600"><CheckCircle2 className="h-4 w-4" /> ذخیره شد</span>}
-      </div>
-      <div className={'invoice-tool-actions mt-3 ' + toolStyles.groups}>
+    {!previewOpen && <InvoiceToolsPanel number={invoice.number} status={statusLabel} unsaved={hasUnsavedChanges} saved={savedFlash} groups={<>
         <fieldset className={toolStyles.settings}>
           <legend>قالب و کاغذ</legend>
         <label className="flex items-center gap-2 text-xs font-bold text-slate-600">
@@ -491,13 +518,13 @@ export function InvoiceEditor({ kind, invoiceId, projectId, mode, returnTo, back
         </fieldset>
         <fieldset className={toolStyles.group} data-tone="display">
           <legend>نمایش و چاپ</legend>
-        <Button variant="outline" size="sm" onClick={previewPrint}><Eye className="h-4 w-4" /> پیش‌نمایش چاپ</Button>
+        <Button variant="outline" size="sm" onClick={previewPrint}><Eye className="h-4 w-4" /> پیش‌نمایش چاپ و تصویر</Button>
         {!isSettled && !isVoid && <Button variant="outline" size="sm" aria-pressed={fieldsVisible} onClick={() => setShowFields((value) => !value)}>
           {fieldsVisible ? <Eye className="h-4 w-4" /> : <Edit3 className="h-4 w-4" />}{fieldsVisible ? 'نمای چاپی فاکتور' : 'نمای فرم فاکتور'}
         </Button>}
         <Button disabled={submission.busy} size="sm" data-intent="primary" onClick={print} title="Ctrl/Cmd + P"><Printer className="h-4 w-4" /> {canEdit && isDraft ? 'ثبت نهایی و چاپ' : isVoid ? 'چاپ نسخه باطل' : 'چاپ'}</Button>
         </fieldset>
-      </div>
+      </>}>
       <div className="mt-3 grid gap-2 border-t border-slate-200 pt-3">
         <h2 className="text-xs font-black text-slate-700">مرتبط با این سند</h2>
         {customer && <Button variant="outline" size="sm" onClick={() => goTo(buildViewHref('ledger', { customerId: customer.id }))}>دفتر حساب {customer.name}</Button>}
@@ -512,9 +539,9 @@ export function InvoiceEditor({ kind, invoiceId, projectId, mode, returnTo, back
       <div className="mt-3 flex flex-wrap items-end gap-3 border-t border-slate-200 pt-3">
         <label className="min-w-48 flex-1 space-y-1 text-xs font-bold text-slate-600">پروژه مرتبط{canEdit && !isPartial ? <select className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm" value={invoice.projectId || ''} onChange={(event) => chooseProject(event.target.value)}><option value="">بدون پروژه</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.title}</option>)}</select> : <span className="block py-2 text-sm font-medium text-slate-800">{projects.find((project) => project.id === invoice.projectId)?.title || 'بدون پروژه'}</span>}<span className="block text-[11px] font-normal text-slate-500">{invoice.kind === 'sale' ? 'در فاکتور فروش، طرف‌حساب همان پروژه انتخاب می‌شود.' : 'اتصال پروژه، طرف‌حساب تأمین‌کننده را تغییر نمی‌دهد.'}</span></label>
       </div>
-    </Panel>}
+    </InvoiceToolsPanel>}
 
-    <div className="print-surface invoice-paper relative" data-template={templateId} data-paper-size={paperSize} data-editing={canEdit && !paperPrintView ? 'true' : undefined}>
+    <div ref={paperRef} className="print-surface invoice-paper relative" data-template={templateId} data-paper-size={paperSize} data-editing={canEdit && !paperPrintView ? 'true' : undefined}>
       {canEdit && !paperPrintView && <>
         <ElectricBorder className="invoice-edit-border screen-only" color="#51c187" speed={0.6} chaos={0.02} borderRadius={5} />
         <span className="invoice-edit-label screen-only"><Edit3 className="h-3.5 w-3.5" /> {isPartial ? 'ویرایش محدود فاکتور' : 'در حال ویرایش فاکتور'}</span>
@@ -690,7 +717,7 @@ export function InvoiceEditor({ kind, invoiceId, projectId, mode, returnTo, back
       </div>
 
       {isOfficialTemplate && <div className="invoice-official-table-title">مشخصات کالا و خدمات مورد معامله</div>}
-      {isStorefrontTemplate && <div className="invoice-table-scroll mt-2"><DataTable className="invoice-grid-table invoice-storefront-grid">
+      {isStorefrontTemplate && <div className="invoice-table-scroll mt-2"><DataTable variant="invoice" className="invoice-grid-table invoice-storefront-grid">
         <colgroup><col style={{ width: '42%' }} /><col style={{ width: '12%' }} /><col style={{ width: '12%' }} /><col style={{ width: '17%' }} /><col style={{ width: '17%' }} /></colgroup>
         <thead><tr><th>شرح کالا</th><th>مقدار</th><th>واحد</th><th>قیمت واحد</th><th>مبلغ کل</th></tr></thead>
         <tbody>{invoice.items.map((item) => <tr key={item.id}>
@@ -709,7 +736,7 @@ export function InvoiceEditor({ kind, invoiceId, projectId, mode, returnTo, back
           <td className="text-left font-bold" dir="ltr">{money(invoiceLineGross(item))}</td>
         </tr>)}</tbody>
       </DataTable></div>}
-      {!isStorefrontTemplate && <div className="invoice-table-scroll mt-2"><DataTable className={'invoice-grid-table' + (isGreenBrandTemplate ? ' invoice-green-grid' : '')}>
+      {!isStorefrontTemplate && <div className="invoice-table-scroll mt-2"><DataTable variant="invoice" className={'invoice-grid-table' + (isGreenBrandTemplate ? ' invoice-green-grid' : '')}>
         <colgroup><col style={{ width: '6%' }} /><col style={{ width: '30%' }} /><col style={{ width: '9%' }} /><col style={{ width: '9%' }} /><col style={{ width: '14%' }} /><col style={{ width: '13%' }} /><col style={{ width: '15%' }} /><col className="screen-only" style={{ width: '4%' }} /></colgroup>
         <thead><tr>
           <th>{templateId === 'blue-ledger' ? 'R' : 'ردیف'}</th>
@@ -877,53 +904,6 @@ export function InvoiceEditor({ kind, invoiceId, projectId, mode, returnTo, back
   return previewOpen ? createPortal(editor, document.body) : editor;
 }
 
-type IdentifierFormat = Exclude<TextInputFormat, 'card'>;
-
-function formatIdentifierForPrint(value: string, format?: IdentifierFormat) {
-  if (!value) return '—';
-  if (format === 'postalCode') return formatPostalCode(value);
-  if (format === 'iban') return formatIranIban(value);
-  return value;
-}
-
-function hasText(value: string | null | undefined) {
-  return Boolean(value?.trim());
-}
-
-function EditableText({ value, onChange, className = '', readOnly = false, valueDirection, format }: { value: string; onChange?: (v: string) => void; className?: string; readOnly?: boolean; valueDirection?: 'rtl'; format?: IdentifierFormat }) {
-  return <>{format
-    ? <FormattedInput format={format} dir="ltr" readOnly={readOnly || !onChange} unstyled className={`screen-editor invoice-inline-input ${className}`} value={value} onValueChange={(next) => onChange?.(next)} />
-    : <input dir={valueDirection} readOnly={readOnly || !onChange} className={`screen-editor invoice-inline-input ${className}`} value={value} onChange={(e) => onChange?.(e.target.value)} />}
-    <span className={`print-only ${className}`} dir={format ? 'ltr' : valueDirection}>{formatIdentifierForPrint(value, format)}</span></>;
-}
-function EditableArea({ value, onChange, placeholder }: { value: string; onChange?: (v: string) => void; placeholder?: string }) {
-  return <><textarea readOnly={!onChange} className="screen-editor invoice-inline-textarea" value={value} placeholder={placeholder} onChange={(e) => onChange?.(e.target.value)} /><div className="print-only print-block whitespace-pre-wrap leading-6">{value}</div></>;
-}
-function MiniEdit({ value, onChange, placeholder, format }: { value: string; onChange?: (v: string) => void; placeholder: string; format?: IdentifierFormat }) {
-  return format
-    ? <FormattedInput readOnly={!onChange} format={format} dir="ltr" unstyled className="invoice-inline-input !border-slate-200 text-[10px]" value={value} onValueChange={(next) => onChange?.(next)} placeholder={placeholder} />
-    : <input readOnly={!onChange} className="invoice-inline-input !border-slate-200 text-[10px]" value={value} onChange={(e) => onChange?.(e.target.value)} placeholder={placeholder} />;
-}
-
-function InfoLine({ label, value, onChange, readOnly = false, valueDirection, format, hideWhenEmptyForPrint = false }: { label: string; value: string; onChange?: (v: string) => void; readOnly?: boolean; valueDirection?: 'rtl'; format?: IdentifierFormat; hideWhenEmptyForPrint?: boolean }) {
-  return <div className="invoice-info-line flex min-h-7 items-center gap-1" data-print-empty={hideWhenEmptyForPrint && !hasText(value) ? 'true' : undefined}>
-    <span className="invoice-info-line-label shrink-0 font-bold">{label}:</span>
-    <EditableText value={value} onChange={onChange} readOnly={readOnly || !onChange} valueDirection={valueDirection} format={format} />
-  </div>;
-}
-function CardNumberLine({ value, onChange, hideWhenEmptyForPrint = false }: { value: string; onChange?: (value: string) => void; hideWhenEmptyForPrint?: boolean }) {
-  return <div className="invoice-info-line flex min-h-7 items-center gap-1" data-print-empty={hideWhenEmptyForPrint && !hasText(value) ? 'true' : undefined}>
-    <span className="shrink-0 font-bold">شماره کارت:</span>
-    <FormattedInput readOnly={!onChange} format="card" value={value} onValueChange={(next) => onChange?.(next)} unstyled className="screen-editor invoice-inline-input" />
-    <span className="print-only" dir="ltr">{formatCardNumber(value) || '—'}</span>
-  </div>;
-}
-function AmountLine({ label, value, onChange, fixed }: { label: string; value: number; onChange?: (v: number) => void; fixed?: boolean }) {
-  return <div className="flex min-h-8 items-center justify-between gap-4" data-zero-adjustment={(!fixed && Number(value ?? 0) === 0) || undefined}>
-    <span className="font-bold text-slate-600">{label}</span>
-    {fixed ? <span className="font-bold" dir="ltr">{money(value)}</span> : <div className="w-36"><NumberEdit value={value} onChange={onChange!} formatted /></div>}
-  </div>;
-}
 function invoiceEditableSignature(invoice: Invoice) {
   return JSON.stringify({
     number: invoice.number,
@@ -938,6 +918,7 @@ function invoiceEditableSignature(invoice: Invoice) {
     customerPostalCode: invoice.customerPostalCode || '',
     items: invoice.items,
     projectId: invoice.projectId || '',
+    projectMilestoneId: invoice.projectMilestoneId || '',
     discount: invoice.discount,
     tax: invoice.tax,
     shipping: invoice.shipping,

@@ -10,8 +10,8 @@ import { notify } from '@/lib/feedback';
 import { todayIso } from '@/lib/standards';
 import { useAccountingStore } from '@/lib/store';
 import type { Invoice, Payment } from '@/lib/types';
-import { invoiceOutstandingAmount, invoiceReservedByPendingChecks, money, uid } from '@/lib/utils';
-import { useEffect, useMemo, useState } from 'react';
+import { money, uid } from '@/lib/utils';
+import { useEffect, useState } from 'react';
 
 function emptyPayment(invoice: Invoice, documentNumber: string): Payment {
   return {
@@ -31,11 +31,13 @@ function emptyPayment(invoice: Invoice, documentNumber: string): Payment {
 export function InvoicePaymentDialog({
   invoiceId,
   documentNumber,
+  suggestedAmount,
   open,
   onOpenChange,
 }: {
   invoiceId?: string | null;
   documentNumber?: string;
+  suggestedAmount?: number;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -47,24 +49,20 @@ export function InvoicePaymentDialog({
   const customers = useAccountingStore((state) => state.customers);
   const settings = useAccountingStore((state) => state.settings);
   const addPayment = useAccountingStore((state) => state.addPayment);
-  const remaining = useMemo(
-    () => invoice ? invoiceOutstandingAmount(invoice, payments, checks, returns, adjustments) : 0,
-    [invoice, payments, checks, returns, adjustments]
-  );
   const [form, setForm] = useState<Payment | null>(null);
   const submission = usePersistedAction();
   const { busy, error: submitError, setError: setSubmitError } = submission;
   const capacity = invoice ? paymentCapacity(invoice, { payments, checks, returns, adjustments }) : { outstanding: 0, reserved: 0, available: 0 };
-  const { available } = capacity;
+  const { available, outstanding: remaining } = capacity;
 
   useEffect(() => {
     if (!open || !invoice) return;
     setForm({
       ...emptyPayment(invoice, documentNumber || ''),
-      amount: Math.max(0, remaining - invoiceReservedByPendingChecks(invoice, payments, checks)),
+      amount: Math.min(available, suggestedAmount ?? available),
     });
     setSubmitError('');
-  }, [open, invoice?.id, documentNumber]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, invoice?.id, documentNumber, suggestedAmount]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const direction = invoice?.kind === 'sale' ? 'receipt' : 'payment';
   const linkedCustomer = invoice ? customers.find((item) => item.id === invoice.customerId) : undefined;

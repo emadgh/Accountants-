@@ -1,7 +1,7 @@
 import { createHash, pbkdf2Sync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { createSession, findUserByIdentity, listUsers, revokeSession, type StoredAuthUser } from '@/lib/persistence/repositories/auth';
-import { authenticateRequest, AUTH_SESSION_TTL_MS, clearSessionCookie, isSameOriginRequest, setSessionCookie } from '@/lib/persistence/server-auth';
+import { authenticateRequest, AUTH_COOKIE_NAME, AUTH_SESSION_TTL_MS, clearSessionCookie, isSameOriginRequest, setSessionCookie } from '@/lib/persistence/server-auth';
 import { getServerDatabase } from '@/lib/persistence/server-database';
 
 export const runtime = 'nodejs';
@@ -38,7 +38,7 @@ export async function GET(request: NextRequest) {
   const users = await listUsers();
   const user = await authenticateRequest(request);
   const response = NextResponse.json({ hasUsers: users.length > 0, user });
-  if (!user && request.cookies.has('accountants_session')) clearSessionCookie(response);
+  if (!user && request.cookies.has(AUTH_COOKIE_NAME)) clearSessionCookie(response);
   return response;
 }
 
@@ -57,7 +57,7 @@ export async function POST(request: NextRequest) {
   if (action === 'logout') {
     const principal = await authenticateRequest(request);
     if (principal) {
-      const sessionId = request.cookies.get('accountants_session')?.value.split('.')[0];
+      const sessionId = request.cookies.get(AUTH_COOKIE_NAME)?.value.split('.')[0];
       if (sessionId) await revokeSession(sessionId);
     }
     const response = NextResponse.json({ ok: true });

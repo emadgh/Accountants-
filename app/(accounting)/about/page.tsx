@@ -1,13 +1,13 @@
 'use client';
 
+import { AppNavbarContent } from '@/components/app-navbar';
 import { Badge } from '@/components/ui/badge';
 import { Card,CardContent,CardHeader,CardTitle } from '@/components/ui/card';
 import { capabilities } from '@/lib/app-features';
 import packageInfo from '@/package.json';
 import {
 BadgeCheck,
-Database,
-Info
+Database
 } from 'lucide-react';
 import { motion,useReducedMotion } from 'motion/react';
 
@@ -25,13 +25,9 @@ export default function AboutPage() {
   const reduceMotion = useReducedMotion();
 
   return (
-    <div className="space-y-5" dir="rtl">
-      <div>
-        <div className="flex items-center gap-2 text-2xl font-black text-slate-900">
-          <Info className="h-6 w-6 text-sky-600" /> دربارهٔ برنامه
-        </div>
-        <p className="mt-1 text-sm text-slate-500">فهرست امکانات نرم‌افزار حسابداری</p>
-      </div>
+    <div className="flex flex-col gap-5" dir="rtl">
+      <AppNavbarContent title="دربارهٔ برنامه" subtitle="امکانات نرم‌افزار حسابداری"
+        actions={<Badge className="gap-1.5 bg-sky-50 text-sky-800"><BadgeCheck className="size-4" /> نسخهٔ {packageInfo.version}</Badge>} />
 
       <Card className="overflow-hidden">
         <CardContent className="flex flex-wrap items-center justify-between gap-4 bg-gradient-to-l from-sky-50 to-white p-6 sm:p-8">
@@ -40,15 +36,12 @@ export default function AboutPage() {
               <Database className="h-7 w-7" />
             </div>
             <div>
-              <h1 className="text-xl font-black text-slate-900">حسابداری</h1>
+              <h2 className="text-xl font-black text-slate-900">حسابداری</h2>
               <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">
                 ابزار یکپارچه برای مدیریت فاکتورهای خدماتی و کالایی، پروژه‌ها، دریافت‌ها و هزینه‌های کسب‌وکار.
               </p>
             </div>
           </div>
-          <Badge className="gap-1.5 border border-sky-200 bg-white px-3 py-1.5 text-sky-800">
-            <BadgeCheck className="h-4 w-4" /> نسخهٔ {packageInfo.version}
-          </Badge>
         </CardContent>
       </Card>
 
@@ -60,8 +53,8 @@ export default function AboutPage() {
       >
         {capabilities.map(({ title, features, icon: Icon }) => (
           <motion.div key={title} variants={cardVariants}>
-            <Card>
-              <CardHeader className="flex-row items-center gap-3 space-y-0">
+            <Card className="h-full">
+              <CardHeader className="justify-start gap-3">
                 <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-sky-50 text-sky-700">
                   <Icon className="h-5 w-5" />
                 </div>

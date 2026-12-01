@@ -1,4 +1,4 @@
-import type { AccountAdjustment, CheckRecord, Invoice, Payment, ReturnDocument } from './types';
+import type { AccountAdjustment, CheckRecord, Invoice, InvoiceKind, Payment, ReturnDocument } from './types';
 import { invoiceTotal, normalizeDateKey, settledForInvoice } from './utils';
 import { closedInvoiceAmount } from './balance-closures';
 
@@ -54,9 +54,9 @@ function invoiceDueItems(invoice: Invoice, payments: Payment[], checks: CheckRec
   }).filter((item) => item.amount > 0.01);
 }
 
-export function getReceivableDueItems(invoices: Invoice[], payments: Payment[], checks: CheckRecord[], returns: ReturnDocument[], adjustments: readonly AccountAdjustment[] = []) {
+export function getReceivableDueItems(invoices: Invoice[], payments: Payment[], checks: CheckRecord[], returns: ReturnDocument[], adjustments: readonly AccountAdjustment[] = [], kind: InvoiceKind = 'sale') {
   return invoices
-    .filter((invoice) => invoice.kind === 'sale' && invoice.status !== 'draft' && invoice.status !== 'void')
+    .filter((invoice) => invoice.kind === kind && invoice.status !== 'draft' && invoice.status !== 'void')
     .flatMap((invoice) => invoiceDueItems(invoice, payments, checks, returns, adjustments))
     .sort((left, right) => normalizeDateKey(left.dueDate).localeCompare(normalizeDateKey(right.dueDate)));
 }

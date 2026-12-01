@@ -3,13 +3,15 @@ import { RecordAction, RecordRow } from '@/components/ui/record-row';
 import { buildViewHref } from '@/components/app-routes';
 import { useShallow } from 'zustand/react/shallow';
 
-import { DataTable } from '@/components/ui/data-table';
+import { DataTable, EmptyRow } from '@/components/ui/data-table';
 
 import { useMemo, useState } from 'react';
 import { CalendarClock, History } from 'lucide-react';
 import { useAccountingStore } from '@/lib/store';
-import { invoiceOutstandingAmount, money, paymentIsEffective, resolvedPaymentDirection, settledForInvoice } from '@/lib/utils';
-import { paymentsByInvoice, paymentShare } from '@/lib/payment-allocations';
+import { cn, invoiceTotal, money, paidForInvoice, paymentIsEffective, resolvedPaymentDirection } from '@/lib/utils';
+import { PAYMENT_EPSILON, paymentsByInvoice, paymentShare } from '@/lib/payment-allocations';
+import { invoicePaymentPosition, unappliedReceipts } from '@/lib/domain/payment-capacity';
+import { returnRefundCapacity } from '@/lib/domain/return-refunds';
 import { balanceClosureLabels, closedInvoiceAmount, invoiceBalanceClosures } from '@/lib/balance-closures';
 import { formatPersianDate } from '@/lib/standards';
 import { Button } from '@/components/ui/button';
@@ -26,16 +28,32 @@ export function InvoicePaymentHistoryButton({ invoiceId, showLabel = false }: { 
 
   if (!invoice) return null;
 
-  const settled = settledForInvoice(invoice, payments, checks);
-  const outstanding = invoiceOutstandingAmount(invoice, payments, checks, returns, adjustments);
+  const { paid: settled, outstanding, excess, excessWithReserved } = invoicePaymentPosition(invoice, { payments, checks, returns, adjustments });
+  const posted = invoice.status !== 'draft' && invoice.status !== 'void';
+  const refundable = posted && excess > PAYMENT_EPSILON && paidForInvoice(invoice, payments, checks) <= invoiceTotal(invoice) + PAYMENT_EPSILON
+    ? returns.find((document) => document.originalInvoiceId === invoiceId
+    && returnRefundCapacity(document, { invoices, returns, payments, checks }).available > PAYMENT_EPSILON) : undefined;
+  const refundLabel = refundable ? 'ماندهٔ استرداد مرجوعی ' + money(excess, 4) + ' ' + settings.currency : '';
+  const over = posted && !refundable && excessWithReserved > PAYMENT_EPSILON;
+  const noEffectivePayment = posted && outstanding > PAYMENT_EPSILON && settled <= PAYMENT_EPSILON;
+  const credit = invoice.kind === 'sale' && outstanding > PAYMENT_EPSILON && posted
+    ? unappliedReceipts(payments, checks, adjustments).get(invoice.customerId) || 0 : 0;
+  const creditLabel = credit > PAYMENT_EPSILON ? `اعتبار تخصیص‌نیافتهٔ طرف‌حساب ${money(credit, 4)} ${settings.currency}` : '';
+  const overLabel = over ? `${excess > PAYMENT_EPSILON ? 'اضافه‌تخصیص مؤثر' : 'اضافه‌تخصیص با احتساب چک در انتظار'} ${money(excess > PAYMENT_EPSILON ? excess : excessWithReserved, 4)} ${settings.currency}` : '';
+  const triggerLabel = [`نمایش سوابق پرداخت فاکتور ${invoice.number}`, overLabel, refundLabel, creditLabel, noEffectivePayment ? 'بدون پرداخت مؤثر' : ''].filter(Boolean).join(' · ');
   const closures = invoiceBalanceClosures(invoiceId, adjustments);
   return <>
     <Button
       type="button"
       variant="ghost"
       size={showLabel ? 'sm' : 'icon'}
-      title={`نمایش سوابق پرداخت فاکتور ${invoice.number}`}
-      aria-label={`نمایش سوابق پرداخت فاکتور ${invoice.number}`}
+      title={triggerLabel}
+      aria-label={triggerLabel}
+      className={cn(
+        over && 'bg-rose-100 text-rose-800 ring-1 ring-inset ring-rose-300 hover:bg-rose-200',
+        !over && (creditLabel || refundLabel) && 'bg-amber-100 text-amber-900 ring-1 ring-inset ring-amber-300 hover:bg-amber-200',
+        !over && !creditLabel && noEffectivePayment && 'bg-sky-100 text-sky-800 ring-1 ring-inset ring-sky-300 hover:bg-sky-200',
+      )}
       onClick={() => setOpen(true)}
     >
       <History className="h-4 w-4" />
@@ -47,6 +65,15 @@ export function InvoicePaymentHistoryButton({ invoiceId, showLabel = false }: { 
           <DialogTitle className="flex items-center gap-2 text-lg font-black"><CalendarClock className="h-5 w-5 text-sky-700" /> سوابق پرداخت فاکتور {invoice.number}</DialogTitle>
           <DialogDescription>تاریخ سند هر دریافت یا پرداخت متصل به این فاکتور، همراه با وضعیت اثر آن در مانده.</DialogDescription>
         </DialogHeader>
+        {overLabel && <div className="rounded-xl bg-rose-50 p-3 text-sm font-bold text-rose-800">{overLabel}</div>}
+        {refundable && <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+          <strong>{refundLabel}</strong>
+          <RecordAction href={buildViewHref('returns', { recordId: refundable.id })}>سند مرجوعی</RecordAction>
+        </div>}
+        {creditLabel && <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+          <strong>{creditLabel}</strong>
+          <RecordAction href={buildViewHref('ledger', { customerId: invoice.customerId })}>دفتر حساب و تخصیص دریافت</RecordAction>
+        </div>}
 
         <div className="grid gap-2 sm:grid-cols-3">
           <Card className="p-3"><div className="text-xs text-slate-500">پرداخت مؤثر</div><div className="mt-1 font-black text-emerald-700">{money(settled)} {settings.currency}</div></Card>
@@ -54,13 +81,12 @@ export function InvoicePaymentHistoryButton({ invoiceId, showLabel = false }: { 
           <Card className="p-3"><div className="text-xs text-slate-500">تراکنش متصل</div><div className="mt-1 font-black">{linkedPayments.length}</div></Card>
         </div>
 
-        <div className="overflow-x-auto rounded-xl border border-slate-200">
-          <DataTable className="data-table min-w-[680px]">
+        <DataTable minWidth={680} viewportClassName="rounded-xl border border-slate-200">
             <thead><tr><th>تاریخ سند</th><th>شماره سند</th><th>نوع / روش</th><th>سهم فاکتور</th><th>وضعیت اثر</th><th>مرجع / چک</th></tr></thead>
             <tbody>
               {linkedPayments.map((payment) => {
                 const check = payment.checkId ? checks.find((item) => item.id === payment.checkId) : undefined;
-                const share = paymentShare(payment, invoiceId);
+                const share = payment.returnCredit?.sourceInvoiceId === invoiceId ? -payment.amount : paymentShare(payment, invoiceId);
                 const effective = paymentIsEffective(payment, checks);
                 const direction = resolvedPaymentDirection(payment, invoice);
                 const paymentStatus = payment.method !== 'check'
@@ -74,20 +100,25 @@ export function InvoicePaymentHistoryButton({ invoiceId, showLabel = false }: { 
                         : { label: 'چک نامعتبر · بدون اثر', className: 'bg-slate-100 text-slate-600' };
                 return <RecordRow key={payment.id} href={buildViewHref('payments', { recordId: payment.id })}>
                   <td className="whitespace-nowrap">{formatPersianDate(payment.date)}</td>
-                  <td><RecordAction href={buildViewHref('payments', { recordId: payment.id })}>{payment.documentNumber || 'نمایش سند'}</RecordAction></td>
-                  <td>{direction === 'receipt' ? 'دریافت' : 'پرداخت'} · {payment.method === 'cash' ? 'نقدی' : payment.method === 'card' ? 'کارت / واریز' : 'چک'}</td>
-                  <td className="whitespace-nowrap font-bold">{money(share, 4)} {settings.currency}{share !== payment.amount && <div className="text-xs font-normal text-slate-500">کل سند {money(payment.amount, 4)}</div>}</td>
+                  <td>
+                    <RecordAction href={buildViewHref('payments', { recordId: payment.id })}>{payment.documentNumber || 'نمایش سند'}</RecordAction>
+                    {over && !payment.refundOfReturnId && !payment.returnCredit && <div className="mt-1 whitespace-nowrap text-xs">
+                      <RecordAction href={buildViewHref('payments', { allocateId: payment.id })}>ویرایش تخصیص</RecordAction>
+                    </div>}
+                  </td>
+                  <td>{payment.returnCredit ? 'تخصیص اعتبار مرجوعی' : <>{payment.refundOfReturnId ? 'استرداد' : direction === 'receipt' ? 'دریافت' : 'پرداخت'} · {payment.method === 'cash' ? 'نقدی' : payment.method === 'card' ? 'کارت / واریز' : 'چک'}</>}</td>
+                  <td className="whitespace-nowrap font-bold">{money(share, 4)} {settings.currency}{Math.abs(share) !== payment.amount && <div className="text-xs font-normal text-slate-500">کل سند {money(payment.amount, 4)}</div>}</td>
                   <td><Badge className={paymentStatus.className}>{paymentStatus.label}{payment.method === 'check' && effective ? ` · ${money(share, 4)} مؤثر` : ''}</Badge></td>
                   <td>
                     <RecordAction href={check ? buildViewHref('checks', { checkId: check.id }) : undefined}>{payment.reference || check?.number || '—'}</RecordAction>
                     {check?.dueDate && <div className="text-[10px] text-slate-400">سررسید چک: {formatPersianDate(check.dueDate)}</div>}
+                    {check?.statusHistory?.map((event, index) => <div key={index} className="text-[10px] text-slate-500">{event.status === 'cleared' ? 'وصول / پاس‌شدن' : event.status === 'bounced' ? 'برگشت' : 'بازگشت به انتظار'} · {formatPersianDate(event.date)}</div>)}
                   </td>
                 </RecordRow>;
               })}
-              {!linkedPayments.length && <tr><td colSpan={6} className="py-10 text-center text-slate-400">برای این فاکتور پرداختی ثبت نشده است.</td></tr>}
+              {!linkedPayments.length && <EmptyRow cols={6} text="برای این فاکتور پرداختی ثبت نشده است." />}
             </tbody>
           </DataTable>
-        </div>
         {!!closures.length && <section className="grid gap-2 rounded-xl border border-slate-200 p-3 text-sm">
           <div className="flex flex-wrap justify-between gap-2 font-bold">
             <h3>اسناد بستن مانده</h3><span>خالص {money(closedInvoiceAmount(invoiceId, adjustments), 4)} {settings.currency}</span>
@@ -97,7 +128,7 @@ export function InvoicePaymentHistoryButton({ invoiceId, showLabel = false }: { 
             <strong>{money(Math.abs(item.amount), 4)} {settings.currency}</strong>
           </div>)}
         </section>}
-        <p className="text-xs leading-5 text-slate-500">برای پرداخت چکی، تاریخ سند نمایش داده می‌شود؛ تاریخ سررسید جداگانه است و تاریخ وصول واقعی چک در برنامه ثبت نشده است.</p>
+        <p className="text-xs leading-5 text-slate-500">تاریخ سند، سررسید و تاریخ ثبت تغییر وضعیت چک جداگانه نمایش داده می‌شوند. چک‌های قدیمی ممکن است سابقهٔ تاریخ وصول نداشته باشند.</p>
       </DialogContent>
     </Dialog>
   </>;

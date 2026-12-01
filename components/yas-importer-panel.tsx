@@ -1,7 +1,7 @@
 'use client';
 import { useShallow } from 'zustand/react/shallow';
 
-import { DataTable } from '@/components/ui/data-table';
+import { DataTable, EmptyRow } from '@/components/ui/data-table';
 
 import { useMemo, useRef, useState } from 'react';
 import { AlertTriangle, DatabaseZap, Download, FileSearch, ShieldCheck, Upload } from 'lucide-react';
@@ -235,8 +235,7 @@ export function YasImporterPanel() {
 
         <Panel padding="sm">
           <div className="mb-2 flex items-center gap-2 font-black"><ShieldCheck className="h-4 w-4 text-emerald-600" /> Reconciliation</div>
-          <div className="max-h-64 overflow-auto">
-            <DataTable className="data-table min-w-[720px]">
+          <DataTable minWidth={720} viewportClassName="max-h-64">
               <thead><tr><th>مورد</th><th>منبع Yas</th><th>بعد از Migration</th><th>اختلاف</th><th>نتیجه</th></tr></thead>
               <tbody>
                 {report.reconciliation.map((item) => <tr key={item.kind + ':' + item.key}>
@@ -246,10 +245,9 @@ export function YasImporterPanel() {
                   <td dir="ltr">{formatNumber(item.difference)}</td>
                   <td><Badge className={item.status === 'ok' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}>{item.status === 'ok' ? 'OK' : 'Mismatch'}</Badge></td>
                 </tr>)}
-                {!report.reconciliation.length && <tr><td colSpan={5} className="!py-8 text-center text-slate-400">جدول کاردکس/Total قابل Reconciliation خودکار شناسایی نشد؛ Mapping و هشدارها را بررسی کنید.</td></tr>}
+                {!report.reconciliation.length && <EmptyRow cols={5} text="جدول کاردکس/Total قابل Reconciliation خودکار شناسایی نشد؛ Mapping و هشدارها را بررسی کنید." />}
               </tbody>
             </DataTable>
-          </div>
         </Panel>
 
         <div className="flex flex-wrap justify-end gap-2">

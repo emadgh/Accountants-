@@ -3,12 +3,14 @@ import { executeDomainOperation } from './engine';
 
 export const DOMAIN_ACTIONS = [
   'reserveDocumentNumber', 'upsertCustomer', 'deleteCustomer',
-  'saveInvoiceDraft', 'setInvoiceTemplate', 'setInvoicePaperSize', 'finalizeInvoice',
+  'saveInvoiceDraft', 'setInvoiceTemplate', 'setInvoicePaperSize', 'setPurchaseDueDate', 'finalizeInvoice',
   'finalizeInvoiceWithPayment', 'reviseInvoice', 'voidInvoice', 'deleteInvoice',
-  'saveReturnDraft', 'finalizeReturn', 'voidReturn', 'deleteReturn', 'addPayment',
+  'saveReturnDraft', 'finalizeReturn', 'voidReturn', 'deleteReturn', 'addPayment', 'refundReturn', 'applyReturnCredit',
   'deletePayment', 'upsertCheck', 'deleteCheck', 'linkPaymentToInvoice', 'allocatePayment', 'repairPaymentInvoiceLinks',
-  'addAdjustment', 'closeInvoiceBalances', 'reverseBalanceClosure', 'addStockAdjustment', 'upsertProduct', 'deleteProduct',
-  'upsertAccount', 'deleteAccount', 'addMoneyTransaction', 'voidMoneyTransaction',
+  'addAdjustment', 'closeInvoiceBalances', 'closeCustomerCredit', 'reverseBalanceClosure', 'addStockAdjustment', 'postProjectMaterial', 'upsertProduct', 'deleteProduct',
+  'upsertAccount', 'deleteAccount', 'addMoneyTransaction', 'voidMoneyTransaction', 'setFinancialPeriodLock', 'reconcileBank', 'reverseBankReconciliation',
+  'addRecurringTransaction', 'pauseRecurringTransaction', 'postRecurringTransaction',
+  'closeRegister', 'reverseRegisterClosing',
   'convertQuoteToInvoice', 'upsertQuote', 'setQuoteStatus', 'expireQuotes',
 ] as const;
 export type DomainAction = typeof DOMAIN_ACTIONS[number];

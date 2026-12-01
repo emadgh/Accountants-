@@ -41,6 +41,7 @@ export function InvoiceInstallments({ invoiceId, installmentId, backLabel, onBac
   useLeaveConfirmation(!!(form && saved && planKey(form) !== planKey(saved)));
   const goBack = () => requestPageLeave(onBack);
   const editable = form?.status === 'draft' || form?.status === 'final';
+  const dueEditable = editable || form?.status === 'partial';
   const total = form ? invoiceTotal(form) : 0;
   const installments = form?.installments || [];
   const installmentTotal = installments.reduce((sum, item) => sum + Number(item.amount || 0), 0);
@@ -57,8 +58,8 @@ export function InvoiceInstallments({ invoiceId, installmentId, backLabel, onBac
   };
 
   const save = async () => {
-    if (!form || !saved || !editable || saving) return;
-    if (!valid) {
+    if (!form || !saved || !dueEditable || saving) return;
+    if (editable && !valid) {
       notify('جمع اقساط باید برابر مبلغ کل فاکتور باشد.', 'error');
       return;
     }
@@ -114,12 +115,12 @@ export function InvoiceInstallments({ invoiceId, installmentId, backLabel, onBac
       </Panel>}
       <Panel padding="md" className="space-y-5">
         <div><h2 className="font-black">سررسید دریافت</h2><p className="mt-1 text-xs text-slate-500">اگر اقساط تعریف نشوند، این تاریخ مبنای پیگیری کل مانده است.</p></div>
-        <div id="due-invoice-due" className={`flex flex-wrap items-center gap-2 ${installmentId === 'invoice-due' ? 'rounded-lg bg-sky-50 p-3 ring-2 ring-sky-300' : ''}`}><div className="w-full max-w-xs"><JalaliDatePicker value={form.dueDate || ''} onChange={(dueDate) => update({ dueDate })} disabled={!editable} placeholder="بدون سررسید" /></div>{editable && <Button variant="ghost" size="sm" onClick={() => update({ dueDate: undefined })}>پاک‌کردن سررسید</Button>}</div>
+        <div id="due-invoice-due" className={`flex flex-wrap items-center gap-2 ${installmentId === 'invoice-due' ? 'rounded-lg bg-sky-50 p-3 ring-2 ring-sky-300' : ''}`}><div className="w-full max-w-xs"><JalaliDatePicker value={form.dueDate || ''} onChange={(dueDate) => update({ dueDate })} disabled={!dueEditable} placeholder="بدون سررسید" /></div>{dueEditable && <Button variant="ghost" size="sm" onClick={() => update({ dueDate: undefined })}>پاک‌کردن سررسید</Button>}</div>
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-5"><div><h2 className="font-black">برنامه اقساط</h2><p className="mt-1 text-xs text-slate-500">جمع اقساط باید با مبلغ کل فاکتور برابر باشد.</p></div>{editable && <Button variant="outline" size="sm" onClick={() => update({ installments: [...installments, { id: uid('installment'), dueDate: todayIso(), amount: installments.length ? 0 : total }] })}><Plus className="h-4 w-4" /> افزودن قسط</Button>}</div>
         {installments.length === 0 ? <div className="rounded-xl border border-dashed border-slate-200 p-5 text-center text-sm text-slate-500">برای این فاکتور برنامه اقساط ثبت نشده است.</div> : <div className="space-y-3">{installments.map((item, index) => <div key={item.id} id={'due-' + encodeURIComponent(item.id)} className={`grid gap-2 rounded-xl border border-slate-200 p-3 sm:grid-cols-[75px_minmax(0,1fr)_minmax(0,1fr)_40px] sm:items-end ${item.id === installmentId ? 'bg-sky-50 ring-2 ring-sky-300' : ''}`}><span className="pb-2 text-sm font-bold">{item.id === `installment-down-${form.id}` ? 'پیش‌پرداخت' : `قسط ${index + (installments[0]?.id === `installment-down-${form.id}` ? 0 : 1)}`}</span><label className="space-y-1 text-xs font-bold text-slate-600">تاریخ سررسید<JalaliDatePicker value={item.dueDate} onChange={(dueDate) => update({ installments: installments.map((entry) => entry.id === item.id ? { ...entry, dueDate } : entry) })} disabled={!editable} /></label><label className="space-y-1 text-xs font-bold text-slate-600">مبلغ<FormattedInput min={0} value={item.amount} disabled={!editable} onValueChange={(amount) => update({ installments: installments.map((entry) => entry.id === item.id ? { ...entry, amount } : entry) })} /></label>{editable && <Button variant="ghost" size="icon" aria-label={`حذف موعد ${index + 1}`} onClick={() => update({ installments: installments.filter((entry) => entry.id !== item.id) })}><Trash2 className="h-4 w-4 text-rose-500" /></Button>}</div>)}</div>}
         <div className={`text-sm font-bold ${valid ? 'text-slate-600' : 'text-rose-600'}`}>جمع اقساط: {money(installmentTotal)} از {money(total)} {settings.currency}</div>
-        {!editable && <p className="text-sm text-amber-700">برنامه این فاکتور پس از دریافت، تسویه یا ابطال فقط قابل مشاهده است.</p>}
-        <div className="flex justify-end gap-2"><Button variant="outline" onClick={goBack}>{backLabel}</Button>{editable && <Button onClick={save} disabled={!valid || saving}><Save className="h-4 w-4" /> {saving ? 'در حال ذخیره...' : 'ذخیره برنامه'}</Button>}</div>
+        {!editable && <p className="text-sm text-amber-700">{dueEditable ? 'در فاکتور بخشی‌تسویه، سررسید کلی قابل تغییر است.' : 'برنامهٔ فاکتور تسویه‌شده یا باطل فقط قابل مشاهده است.'}</p>}
+        <div className="flex justify-end gap-2"><Button variant="outline" onClick={goBack}>{backLabel}</Button>{dueEditable && <Button onClick={save} disabled={(editable && !valid) || saving}><Save className="h-4 w-4" /> {saving ? 'در حال ذخیره...' : editable ? 'ذخیره برنامه' : 'ذخیره سررسید'}</Button>}</div>
       </Panel>
     </>}
   </div>;
