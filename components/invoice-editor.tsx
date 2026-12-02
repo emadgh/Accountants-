@@ -23,13 +23,16 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Field } from '@/components/ui/field';
 import { FormattedInput, formatPostalCode } from '@/components/ui/formatted-input';
 import { AmountLine, CardNumberLine, EditableArea, EditableText, hasText, InfoLine, MiniEdit } from '@/components/forms/invoice-paper-fields';
 import { JalaliDatePicker } from '@/components/ui/jalali-date-picker';
+import { Select } from '@/components/ui/input';
 import { Panel } from '@/components/ui/panel';
 import { confirmDialog, notify, promptDialog } from '@/lib/feedback';
 import { canCopyInvoiceImage, copyInvoiceImage, downloadInvoiceImage } from '@/lib/invoice-image';
 import { INVOICE_PAPER_SIZES, INVOICE_TEMPLATES } from '@/lib/invoice-templates';
+import { invoiceRelatedProjects } from '@/lib/domain/project-invoice-lines';
 import { formatPersianDate, todayIso } from '@/lib/standards';
 import { flushAccountingPersistence, isAccountingPersistencePending } from '@/lib/storage';
 import { useAccountingStore } from '@/lib/store';
@@ -78,7 +81,7 @@ export function InvoiceEditor({ kind, invoiceId, projectId, milestoneId, custome
   const linkedQuote = quotes.find((quote) => quote.linkedInvoiceId === invoice.id || quote.id === invoice.quoteId);
   const existing = useMemo(() => invoices.find((item) => item.id === invoice.id), [invoices, invoice.id]);
   const [savedFlash, setSavedFlash] = useState(false);
-  const [paymentAction, setPaymentAction] = useState<{ documentNumber: string } | null>(null);
+  const [paymentOpen, setPaymentOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const paperRef = useRef<HTMLDivElement>(null);
   const [imageAction, setImageAction] = useState<'download' | 'copy' | null>(null);
@@ -90,7 +93,7 @@ export function InvoiceEditor({ kind, invoiceId, projectId, milestoneId, custome
     setShowFields(mode === 'edit');
     setPreviewOpen(false);
     setHistoryOpen(false);
-    setPaymentAction(null);
+    setPaymentOpen(false);
   }, [invoiceId, mode]);
 
   useEffect(() => {
@@ -150,18 +153,20 @@ export function InvoiceEditor({ kind, invoiceId, projectId, milestoneId, custome
   useLeaveConfirmation(hasUnsavedChanges);
   const listHref = buildViewHref(kind === 'sale' ? 'sales' : 'purchases');
   const goTo = (href: string) => requestPageLeave(() => router.push(href));
-  const relatedProject = projects.find((project) => project.id === invoice.projectId);
+  const relatedProjects = useMemo(() => invoiceRelatedProjects(invoice, projects), [invoice, projects]);
   const relatedReturns = returns.filter((document) => document.originalInvoiceId === invoice.id);
   const outstanding = existing ? invoiceOutstandingAmount(existing, payments, checks, returns, adjustments) : 0;
   const settledAmount = existing ? settledForInvoice(existing, payments, checks) : 0;
-  const greenInvoiceRemaining = isVoid ? 0 : existing ? outstanding : total;
+  // The opening credit is already included in the running customer balance.
+  const greenInvoiceRemaining = isVoid ? 0 : !existing ? total : isGreenBrandTemplate
+    ? invoiceOutstandingAmount(existing, payments.filter((payment) => payment.method !== 'opening-credit'), checks, returns, adjustments)
+    : outstanding;
   const greenBalanceToDate = previousCustomerBalance + (invoice.kind === 'sale' ? greenInvoiceRemaining : -greenInvoiceRemaining);
   const statusLabel = currentStatus === 'draft' ? 'پیش‌نویس' : currentStatus === 'partial' ? 'بخشی تسویه' : currentStatus === 'settled' ? 'تسویه‌شده' : currentStatus === 'void' ? 'باطل' : 'قطعی';
   const statusClass = currentStatus === 'draft' ? '' : currentStatus === 'void' ? 'bg-rose-50 text-rose-700' : currentStatus === 'partial' ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700';
   const startPayment = () => {
     if (financialActionsLocked || isDirty) return;
-    const direction = invoice.kind === 'sale' ? 'receipt' : 'payment';
-    setPaymentAction({ documentNumber: reserveDocumentNumber(direction) });
+    setPaymentOpen(true);
   };
 
   const patch = <K extends keyof Invoice>(key: K, value: Invoice[K]) => {
@@ -528,7 +533,13 @@ export function InvoiceEditor({ kind, invoiceId, projectId, milestoneId, custome
       <div className="mt-3 grid gap-2 border-t border-slate-200 pt-3">
         <h2 className="text-xs font-black text-slate-700">مرتبط با این سند</h2>
         {customer && <Button variant="outline" size="sm" onClick={() => goTo(buildViewHref('ledger', { customerId: customer.id }))}>دفتر حساب {customer.name}</Button>}
-        {relatedProject && <Button variant="outline" size="sm" onClick={() => goTo(buildViewHref('projects', { projectId: relatedProject.id }))}>پروژه · {relatedProject.title}</Button>}
+        {relatedProjects.map(({ project, lineCount }) => (
+          <Button key={project.id} variant="outline" size="sm" className="min-w-0" onClick={() => goTo(buildViewHref('projects', { projectId: project.id }))}>
+            <span>پروژه</span>
+            <bdi className="min-w-0 truncate">{project.title}</bdi>
+            {lineCount < invoice.items.length && <span>· {lineCount.toLocaleString('fa-IR')} ردیف</span>}
+          </Button>
+        ))}
         {linkedQuote && <Button variant="outline" size="sm" onClick={() => goTo(buildViewHref('quotes', { quoteId: linkedQuote.id }))}>پیش‌فاکتور · {linkedQuote.number}</Button>}
         {relatedReturns.map((document) => <Button key={document.id} variant="outline" size="sm" onClick={() => goTo(buildViewHref('returns', { recordId: document.id }))}>مرجوعی · {document.number}</Button>)}
         {existing && invoice.kind === 'sale' && <Button disabled={submission.busy || hasUnsavedChanges} title={hasUnsavedChanges ? 'ابتدا تغییرات را ذخیره کنید.' : undefined} variant="outline" size="sm" onClick={openInstallments}>سررسید و اقساط{invoice.installments?.length ? ' (' + invoice.installments.length + ')' : ''}</Button>}
@@ -536,9 +547,13 @@ export function InvoiceEditor({ kind, invoiceId, projectId, milestoneId, custome
         {businessProfile && <Button variant="ghost" size="sm" onClick={() => goTo(buildViewHref('business-profiles') + '?profileId=' + encodeURIComponent(businessProfile.id))}>مشخصات پروفایل صادرکننده</Button>}
         <Button variant="ghost" size="sm" onClick={() => goTo(listHref)}>فهرست فاکتورهای {kind === 'sale' ? 'فروش' : 'خرید'}</Button>
       </div>
-      <div className="mt-3 flex flex-wrap items-end gap-3 border-t border-slate-200 pt-3">
-        <label className="min-w-48 flex-1 space-y-1 text-xs font-bold text-slate-600">پروژه مرتبط{canEdit && !isPartial ? <select className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm" value={invoice.projectId || ''} onChange={(event) => chooseProject(event.target.value)}><option value="">بدون پروژه</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.title}</option>)}</select> : <span className="block py-2 text-sm font-medium text-slate-800">{projects.find((project) => project.id === invoice.projectId)?.title || 'بدون پروژه'}</span>}<span className="block text-[11px] font-normal text-slate-500">{invoice.kind === 'sale' ? 'در فاکتور فروش، طرف‌حساب همان پروژه انتخاب می‌شود.' : 'اتصال پروژه، طرف‌حساب تأمین‌کننده را تغییر نمی‌دهد.'}</span></label>
-      </div>
+      {canEdit && !isPartial && <Field className="mt-3 border-t border-slate-200 pt-3" label="پروژهٔ فاکتور"
+        description={invoice.kind === 'sale' ? 'با انتخاب پروژه، طرف‌حساب فاکتور از همان پروژه انتخاب می‌شود.' : undefined}>
+        <Select value={invoice.projectId || ''} onChange={(event) => chooseProject(event.target.value)}>
+          <option value="">بدون اتصال مستقیم به پروژه</option>
+          {projects.map((project) => <option key={project.id} value={project.id}>{project.title}</option>)}
+        </Select>
+      </Field>}
     </InvoiceToolsPanel>}
 
     <div ref={paperRef} className="print-surface invoice-paper relative" data-template={templateId} data-paper-size={paperSize} data-editing={canEdit && !paperPrintView ? 'true' : undefined}>
@@ -899,7 +914,7 @@ export function InvoiceEditor({ kind, invoiceId, projectId, milestoneId, custome
         </ol> : <p className="py-6 text-center text-sm text-slate-500">هنوز رویدادی برای این سند ثبت نشده است.</p>}
       </DialogContent>
     </Dialog>
-    <InvoicePaymentDialog invoiceId={existing?.id} documentNumber={paymentAction?.documentNumber} open={!!paymentAction} onOpenChange={(open) => { if (!open) setPaymentAction(null); }} />
+    <InvoicePaymentDialog invoiceId={existing?.id} open={paymentOpen} onOpenChange={setPaymentOpen} />
   </div>;
   return previewOpen ? createPortal(editor, document.body) : editor;
 }

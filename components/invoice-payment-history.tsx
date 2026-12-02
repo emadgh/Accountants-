@@ -102,11 +102,12 @@ export function InvoicePaymentHistoryButton({ invoiceId, showLabel = false }: { 
                   <td className="whitespace-nowrap">{formatPersianDate(payment.date)}</td>
                   <td>
                     <RecordAction href={buildViewHref('payments', { recordId: payment.id })}>{payment.documentNumber || 'نمایش سند'}</RecordAction>
-                    {over && !payment.refundOfReturnId && !payment.returnCredit && <div className="mt-1 whitespace-nowrap text-xs">
+                    {over && payment.method !== 'opening-credit' && !payment.refundOfReturnId && !payment.returnCredit && <div className="mt-1 whitespace-nowrap text-xs">
                       <RecordAction href={buildViewHref('payments', { allocateId: payment.id })}>ویرایش تخصیص</RecordAction>
                     </div>}
                   </td>
-                  <td>{payment.returnCredit ? 'تخصیص اعتبار مرجوعی' : <>{payment.refundOfReturnId ? 'استرداد' : direction === 'receipt' ? 'دریافت' : 'پرداخت'} · {payment.method === 'cash' ? 'نقدی' : payment.method === 'card' ? 'کارت / واریز' : 'چک'}</>}</td>
+                  <td>{payment.method === 'opening-credit' ? 'تخصیص بستانکاری اول دوره'
+                    : payment.returnCredit ? 'تخصیص اعتبار مرجوعی' : <>{payment.refundOfReturnId ? 'استرداد' : direction === 'receipt' ? 'دریافت' : 'پرداخت'} · {payment.method === 'cash' ? 'نقدی' : payment.method === 'card' ? 'کارت / واریز' : 'چک'}</>}</td>
                   <td className="whitespace-nowrap font-bold">{money(share, 4)} {settings.currency}{Math.abs(share) !== payment.amount && <div className="text-xs font-normal text-slate-500">کل سند {money(payment.amount, 4)}</div>}</td>
                   <td><Badge className={paymentStatus.className}>{paymentStatus.label}{payment.method === 'check' && effective ? ` · ${money(share, 4)} مؤثر` : ''}</Badge></td>
                   <td>

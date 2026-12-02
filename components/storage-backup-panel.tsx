@@ -232,7 +232,11 @@ export function StorageBackupPanel({ subtitle }: { subtitle: string }) {
             {[['مشتری', candidate.preview.customers], ['کالا/خدمت', candidate.preview.products], ['فاکتور', candidate.preview.invoices], ['پیش‌فاکتور', candidate.preview.quotes], ['پروژه', candidate.preview.projects], ['پیوست', candidate.preview.attachments], ['پرداخت', candidate.preview.payments], ['پروفایل', candidate.preview.businessProfiles]].map(([label, value]) => <MetricCard key={String(label)} size="sm" title={String(label)} value={Number(value)} align="center" />)}
           </div>
           {!!candidate.preview.warnings.length && <Alert className="rounded-xl border-amber-200 bg-amber-50 text-xs leading-6 text-amber-800 [&>svg]:text-amber-700"><AlertDescription className="text-xs leading-6">{candidate.preview.warnings.map((warning) => <div key={warning}>• {warning}</div>)}</AlertDescription></Alert>}
-          <div className="flex justify-end gap-2"><Button variant="outline" disabled={busy} onClick={() => setCandidate(null)}>انصراف</Button><Button disabled={busy} onClick={() => void confirmImport()}><RotateCcw className="h-4 w-4" /> تایید و بازیابی</Button></div>
+          {!!candidate.preview.blockingIssues.length && <Alert variant="destructive"><AlertDescription>
+            <p>برای بازیابی، این مقادیر را در دادهٔ مبدأ بررسی کنید و دوباره خروجی بگیرید.</p>
+            <ul className="list-disc ps-4">{candidate.preview.blockingIssues.map((issue, index) => <li key={index}>{issue}</li>)}</ul>
+          </AlertDescription></Alert>}
+          <div className="flex justify-end gap-2"><Button variant="outline" disabled={busy} onClick={() => setCandidate(null)}>انصراف</Button><Button disabled={busy || candidate.preview.blockingIssues.length > 0} onClick={() => void confirmImport()}><RotateCcw className="h-4 w-4" /> تایید و بازیابی</Button></div>
         </div>}
       </DialogContent>
     </Dialog>

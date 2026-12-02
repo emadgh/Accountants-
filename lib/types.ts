@@ -7,7 +7,7 @@ export type InvoicePaperSize = 'A4' | 'A5';
 export type ReturnKind = 'sale-return' | 'purchase-return';
 export type ReturnStatus = 'draft' | 'final' | 'void';
 export type InvoiceStatus = 'draft' | 'final' | 'partial' | 'settled' | 'void';
-export type PaymentMethod = 'cash' | 'card' | 'check' | 'return-credit';
+export type PaymentMethod = 'cash' | 'card' | 'check' | 'return-credit' | 'opening-credit';
 export type PaymentDirection = 'receipt' | 'payment';
 export type CheckStatus = 'pending' | 'cleared' | 'bounced';
 export type DocumentSequenceKey = 'sale' | 'purchase' | 'receipt' | 'payment' | 'check' | 'quote';
@@ -116,6 +116,7 @@ export interface Invoice {
   projectMilestoneId?: string;
   quoteId?: string;
   dueDate?: string;
+  collectionFollowUp?: { note: string; nextDate?: string };
   installments?: Array<{ id: string; dueDate: string; amount: number }>;
 }
 
@@ -440,13 +441,14 @@ export interface MoneyTransaction {
   projectId?: string;
 }
 
-export interface RecurringTransaction {
+export type RecurringSchedule = { intervalDays: number; jalaliMonthDay?: never } | { intervalDays?: never; jalaliMonthDay: number };
+
+export type RecurringTransaction = RecurringSchedule & {
   id: string;
   transaction: Pick<MoneyTransaction, 'kind' | 'amount' | 'description' | 'reference' | 'settlementAccountId' | 'categoryAccountId'>;
   nextDate: string;
-  intervalDays: number;
   paused: boolean;
-}
+};
 
 export interface BusinessProfile {
   id: string;

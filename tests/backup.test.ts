@@ -4,6 +4,15 @@ import { parseAccountingBackup, parseAccountingBackupFile } from '../lib/backup'
 import { validateAccountingData } from '../lib/accounting-validation';
 
 describe('backup compatibility', () => {
+  it('reports the code, type, field and value of invalid product data in the restore preview', async () => {
+    const data = createEmptyAccountingData();
+    data.products.push({ id: 's1', code: 'S1', name: 'طراحی تردی', kind: 'service', unit: 'عدد',
+      salePrice: 120, buyPrice: 0, averageCost: 0, stock: -3, minStock: 0 });
+    const result = await parseAccountingBackup(JSON.stringify(data));
+    expect(result.data.products[0].kind).toBe('service');
+    expect(result.preview.blockingIssues).toEqual(['خدمت «طراحی تردی» (S1)، موجودی (stock) با مقدار «-3» معتبر نیست.']);
+    expect(validateAccountingData(result.data)).toEqual({ ok: false, message: result.preview.blockingIssues[0] });
+  });
   it('restores a legacy JSON backup without quote, project, or attachment arrays', async () => {
     const { quotes: _quotes, projects: _projects, attachments: _attachments, ...legacyData } = createEmptyAccountingData();
     const result = await parseAccountingBackup(JSON.stringify(legacyData));

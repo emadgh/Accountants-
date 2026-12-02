@@ -44,7 +44,6 @@ const saleTones = {
 export function InvoiceListView({ kind, onView, onEdit, onNew, choices }: { kind: InvoiceKind; onView: (id: string) => void; onEdit: (id: string) => void; onNew: () => void; choices?: ReactNode }) {
   const data = useAccountingStore(useShallow((state) => ({ invoices: state.invoices, customers: state.customers, projects: state.projects, returns: state.returns, payments: state.payments, checks: state.checks, adjustments: state.adjustments, settings: state.settings })));
   const deleteInvoice = useAccountingStore((state) => state.deleteInvoice);
-  const reserveDocumentNumber = useAccountingStore((state) => state.reserveDocumentNumber);
   const search = useSearchParams(); const pathname = usePathname();
   const filters = Object.fromEntries(Object.entries(EMPTY_LIST_FILTERS).map(([key, fallback]) => [key, search.get(key) || fallback])) as unknown as ListFilters;
   const setFilters = (value: Partial<ListFilters>) => replaceUrlQuery((params) => {
@@ -54,7 +53,7 @@ export function InvoiceListView({ kind, onView, onEdit, onNew, choices }: { kind
       else params.set(key, entry);
     }
   });
-  const [paymentAction, setPaymentAction] = useState<{ invoiceId: string; documentNumber: string } | null>(null);
+  const [paymentInvoiceId, setPaymentInvoiceId] = useState<string | null>(null);
   const rows = useMemo(() => documentList(data, kind, filters, todayIso()), [data, kind, search.toString()]);
   const salesTable = kind === 'sale';
   const amountClass = salesTable ? tint.amount : undefined;
@@ -107,7 +106,7 @@ export function InvoiceListView({ kind, onView, onEdit, onNew, choices }: { kind
       onOpenRow={(row) => onView(row.invoice.id)} actions={(row) => <>
       <Button variant="ghost" size="icon" onClick={() => onView(row.invoice.id)} aria-label="نمایش فاکتور"><Eye /></Button>
       {!['settled', 'void'].includes(row.invoice.status) && <Button variant="ghost" size="icon" onClick={() => onEdit(row.invoice.id)} aria-label="ویرایش فاکتور"><Edit3 /></Button>}
-      {row.posted && row.available > 0 && <Button variant="outline" size="sm" onClick={() => setPaymentAction({ invoiceId: row.invoice.id, documentNumber: reserveDocumentNumber(kind === 'sale' ? 'receipt' : 'payment') })}><CircleDollarSign />{kind === 'sale' ? 'دریافت' : 'پرداخت'}</Button>}
+      {row.posted && row.available > 0 && <Button variant="outline" size="sm" onClick={() => setPaymentInvoiceId(row.invoice.id)}><CircleDollarSign />{kind === 'sale' ? 'دریافت' : 'پرداخت'}</Button>}
       {row.invoice.status === 'draft' && <Button variant="ghost" size="icon" aria-label="حذف پیش‌نویس" onClick={async () => { if (!await confirmDialog('پیش‌نویس حذف شود؟', { title: 'حذف پیش‌نویس', danger: true })) return; const result = await persistOperation(() => deleteInvoice(row.invoice.id)); if (!result.ok) notify(result.message || 'حذف انجام نشد.', 'error'); }}><Trash2 /></Button>}
-    </>} /></Card><InvoicePaymentDialog invoiceId={paymentAction?.invoiceId} documentNumber={paymentAction?.documentNumber} open={!!paymentAction} onOpenChange={(open) => { if (!open) setPaymentAction(null); }} /></div>;
+    </>} /></Card><InvoicePaymentDialog invoiceId={paymentInvoiceId} open={!!paymentInvoiceId} onOpenChange={(open) => { if (!open) setPaymentInvoiceId(null); }} /></div>;
 }

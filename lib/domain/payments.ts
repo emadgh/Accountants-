@@ -17,7 +17,7 @@ import {
 } from '../utils';
 
 import type { DomainContext } from './engine';
-import { openingPaymentCapacity, paymentCapacity } from './payment-capacity';
+import { openingCreditPosition, openingPaymentCapacity, paymentCapacity } from './payment-capacity';
 import { PAYMENT_EPSILON, paymentAllocations, validPaymentAllocations } from '../payment-allocations';
 import { withInvoiceStatuses } from './shared';
 import { todayIso } from '../standards';
@@ -25,10 +25,11 @@ import { closedCreditByReceipt } from '../balance-closures';
 import { returnRefundCapacity } from './return-refunds';
 import { validPaymentSettlement } from './settlement-accounts';
 
-export function paymentsActions({ set, get, uid = randomUid }: DomainContext): Pick<import('./shared').AccountingState, 'addPayment' | 'refundReturn' | 'applyReturnCredit' | 'deletePayment' | 'upsertCheck' | 'deleteCheck' | 'linkPaymentToInvoice' | 'allocatePayment' | 'repairPaymentInvoiceLinks'> {
+export function paymentsActions({ set, get, uid = randomUid }: DomainContext): Pick<import('./shared').AccountingState, 'addPayment' | 'refundReturn' | 'applyReturnCredit' | 'applyOpeningCredit' | 'deletePayment' | 'upsertCheck' | 'deleteCheck' | 'linkPaymentToInvoice' | 'allocatePayment' | 'repairPaymentInvoiceLinks'> {
   return {
     addPayment: (payment) => {
       const state = get();
+      if (payment.method === 'opening-credit') return { ok: false, message: 'بستانکاری اول دوره را از پنجرهٔ تسویهٔ فاکتور تخصیص دهید.' };
       if (payment.refundOfReturnId !== undefined || payment.returnCredit !== undefined || payment.method === 'return-credit') {
         return { ok: false, message: 'استرداد یا تخصیص اعتبار را از سند مرجوعی ثبت کنید.' };
       }
@@ -169,11 +170,40 @@ export function paymentsActions({ set, get, uid = randomUid }: DomainContext): P
       return { ok: true };
     },
 
+    applyOpeningCredit: (invoiceId, amount) => {
+      const state = get();
+      const invoice = state.invoices.find((item) => item.id === invoiceId);
+      const customer = invoice && state.customers.find((item) => item.id === invoice.customerId);
+      const date = todayIso();
+      if (date <= (state.settings.financialPeriodLock?.at(-1)?.through || '')) {
+        return { ok: false, message: 'دورهٔ مالی تاریخ تخصیص بسته است.' };
+      }
+      if (!invoice || !customer || invoice.kind !== 'sale' || invoice.status === 'draft' || invoice.status === 'void'
+        || date < normalizeDateKey(invoice.date)) {
+        return { ok: false, message: 'برای تخصیص بستانکاری اول دوره، فاکتور فروش قطعی و طرف‌حساب معتبر لازم است.' };
+      }
+      const available = Math.min(openingCreditPosition(customer, state.payments).available, paymentCapacity(invoice, state).available);
+      if (!Number.isFinite(amount) || amount <= PAYMENT_EPSILON || available <= PAYMENT_EPSILON || amount > available + PAYMENT_EPSILON) {
+        return { ok: false, message: 'مبلغ از ماندهٔ بستانکاری اول دوره یا ماندهٔ قابل تسویهٔ فاکتور بیشتر است.' };
+      }
+      const payment: Payment = {
+        id: uid('opening-credit'), documentNumber: state.reserveDocumentNumber('receipt'), invoiceId,
+        customerId: customer.id, date, method: 'opening-credit', direction: 'receipt', amount: Math.min(amount, available),
+        notes: 'تخصیص بستانکاری اول دوره',
+      };
+      const payments = [payment, ...state.payments];
+      set({
+        payments, invoices: withInvoiceStatuses(state.invoices, payments, state.checks, state.returns, state.adjustments),
+        journalEntries: [...state.journalEntries, ...journalForPayment(payment, state.accounts)],
+      });
+      return { ok: true };
+    },
+
     deletePayment: (id, reason) => {
       const state = get();
       const payment = state.payments.find((item) => item.id === id);
       if (!payment) return { ok: false, message: 'تراکنش پیدا نشد.' };
-      if (payment.returnCredit && payment.date <= (state.settings.financialPeriodLock?.at(-1)?.through || '')) {
+      if ((payment.returnCredit || payment.method === 'opening-credit') && payment.date <= (state.settings.financialPeriodLock?.at(-1)?.through || '')) {
         return { ok: false, message: 'تخصیص اعتبار در دورهٔ بسته قابل لغو نیست.' };
       }
       if (closedCreditByReceipt(state.adjustments).has(id)) return { ok: false, message: 'ابتدا سند بستن بستانکاری این دریافت را برگشت بزنید.' };
@@ -326,6 +356,7 @@ export function paymentsActions({ set, get, uid = randomUid }: DomainContext): P
       const state = get();
       const payment = state.payments.find((item) => item.id === paymentId);
       if (!payment) return { ok: false, message: 'تراکنش پیدا نشد.' };
+      if (payment.method === 'opening-credit') return { ok: false, message: 'برای تغییر تخصیص بستانکاری اول دوره، ابتدا سند تخصیص را لغو کنید.' };
       if (payment.refundOfReturnId || payment.returnCredit) return { ok: false, message: 'اتصال سند استرداد یا اعتبار مرجوعی تغییرپذیر نیست.' };
       const allocatable = payment.amount - (closedCreditByReceipt(state.adjustments).get(payment.id) ?? 0);
       if (!Number.isFinite(openingAllocation) || openingAllocation < 0 || !validPaymentAllocations(allocations, allocatable - openingAllocation)) {

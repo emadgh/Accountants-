@@ -3,9 +3,9 @@ import { executeDomainOperation } from './engine';
 
 export const DOMAIN_ACTIONS = [
   'reserveDocumentNumber', 'upsertCustomer', 'deleteCustomer',
-  'saveInvoiceDraft', 'setInvoiceTemplate', 'setInvoicePaperSize', 'setPurchaseDueDate', 'finalizeInvoice',
+  'saveInvoiceDraft', 'setInvoiceTemplate', 'setInvoicePaperSize', 'setPurchaseDueDate', 'setCollectionFollowUp', 'finalizeInvoice',
   'finalizeInvoiceWithPayment', 'reviseInvoice', 'voidInvoice', 'deleteInvoice',
-  'saveReturnDraft', 'finalizeReturn', 'voidReturn', 'deleteReturn', 'addPayment', 'refundReturn', 'applyReturnCredit',
+  'saveReturnDraft', 'finalizeReturn', 'voidReturn', 'deleteReturn', 'addPayment', 'refundReturn', 'applyReturnCredit', 'applyOpeningCredit',
   'deletePayment', 'upsertCheck', 'deleteCheck', 'linkPaymentToInvoice', 'allocatePayment', 'repairPaymentInvoiceLinks',
   'addAdjustment', 'closeInvoiceBalances', 'closeCustomerCredit', 'reverseBalanceClosure', 'addStockAdjustment', 'postProjectMaterial', 'upsertProduct', 'deleteProduct',
   'upsertAccount', 'deleteAccount', 'addMoneyTransaction', 'voidMoneyTransaction', 'setFinancialPeriodLock', 'reconcileBank', 'reverseBankReconciliation',

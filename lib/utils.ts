@@ -126,7 +126,7 @@ export function paymentIsEffective(payment: Payment, checks: CheckRecord[]) {
 }
 
 export function effectivePaymentAmount(payment: Payment, checks: CheckRecord[]) {
-  return payment.method !== 'return-credit' && paymentIsEffective(payment, checks) ? Number(payment.amount || 0) : 0;
+  return payment.method !== 'return-credit' && payment.method !== 'opening-credit' && paymentIsEffective(payment, checks) ? Number(payment.amount || 0) : 0;
 }
 
 export function checkPaymentEvents(payment: Payment, check?: CheckRecord) {
@@ -340,6 +340,7 @@ export function buildCustomerLedger(
       const invoice = allocations.length === 1 ? invoices.find((item) => item.id === allocations[0].invoiceId) : undefined;
       const direction = resolvedPaymentDirection(payment, invoice);
       const effectiveAmount = effectivePaymentAmount(payment, checks);
+      const openingCredit = payment.method === 'opening-credit';
       const nominalAmount = Number(payment.amount || 0);
       const check = payment.checkId ? checks.find((item) => item.id === payment.checkId) : undefined;
       if (payment.checkId) linkedCheckIds.add(payment.checkId);
@@ -350,15 +351,16 @@ export function buildCustomerLedger(
         date: payment.date,
         sortKey: `${normalizeDateKey(payment.date)}|${payment.id}`,
         kind: direction === 'receipt' ? 'receipt' as const : 'payment' as const,
-        title: payment.refundOfReturnId ? direction === 'payment' ? 'استرداد وجه مرجوعی فروش' : 'استرداد وجه مرجوعی خرید'
+        title: openingCredit ? 'تخصیص بستانکاری اول دوره'
+          : payment.refundOfReturnId ? direction === 'payment' ? 'استرداد وجه مرجوعی فروش' : 'استرداد وجه مرجوعی خرید'
           : payment.method === 'check'
           ? direction === 'receipt' ? 'چک دریافتی' : 'چک پرداختی'
           : direction === 'receipt' ? 'دریافت' : 'پرداخت',
-        reference: payment.reference || check?.number || payment.id,
+        reference: payment.reference || check?.number || (openingCredit ? payment.documentNumber : payment.id),
         debit: direction === 'payment' ? effectiveAmount : 0,
         credit: direction === 'receipt' ? effectiveAmount : 0,
         nominalAmount,
-        effective: effectiveAmount > 0,
+        effective: openingCredit || effectiveAmount > 0,
         status: payment.method === 'check' ? check?.status || 'missing-check' : 'effective',
         note: payment.notes,
         paymentId: payment.id,

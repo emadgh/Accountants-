@@ -54,7 +54,7 @@ export function validationScope(data: AccountingData, previous?: AccountingData)
     || (quote.projectId && ids.projects.has(quote.projectId) && !data.projects.some((row) => row.id === quote.projectId))
     || quote.items.some((item) => item.productId && ids.products.has(item.productId) && !data.products.some((row) => row.id === item.productId))) ids.quotes.add(quote.id);
   for (const payment of data.payments) if (ids.customers.has(payment.customerId) && !data.customers.some((row) => row.id === payment.customerId)) ids.payments.add(payment.id);
-  for (const payment of data.payments) if (payment.openingAllocation && ids.customers.has(payment.customerId)) ids.payments.add(payment.id);
+  for (const payment of data.payments) if ((payment.openingAllocation || payment.method === 'opening-credit') && ids.customers.has(payment.customerId)) ids.payments.add(payment.id);
   for (const payment of data.payments) if (payment.settlementAccountId && ids.accounts.has(payment.settlementAccountId)) ids.payments.add(payment.id);
   for (const payment of data.payments) if (payment.projectId && ids.projects.has(payment.projectId)
     && !data.projects.some((item) => item.id === payment.projectId && item.customerId === payment.customerId)) ids.payments.add(payment.id);

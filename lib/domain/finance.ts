@@ -306,7 +306,7 @@ export function financeActions({ set, get, uid = randomUid }: DomainContext): Pi
       if (!template || template.paused || template.nextDate !== expectedDate || expectedDate > todayIso() || !validRecurringTransaction(template, state.accounts, true)) {
         return { ok: false, message: 'نوبت تراکنش تغییر کرده، هنوز سررسید نشده یا الگو غیرفعال است.' };
       }
-      const nextDate = nextRecurringDate(expectedDate, template.intervalDays);
+      const nextDate = nextRecurringDate(expectedDate, template);
       if (!validBusinessDate(nextDate)) return { ok: false, message: 'تاریخ نوبت بعد معتبر نیست.' };
       const now = new Date().toISOString();
       const { kind, amount, description, reference, settlementAccountId, categoryAccountId } = template.transaction;

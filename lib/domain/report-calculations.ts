@@ -1,6 +1,7 @@
 import { normalizeStoredDate } from '../standards';
-import type { Invoice, Product, ReturnDocument, StockMovement } from '../types';
-import { invoiceTotal } from '../utils';
+import type { CheckRecord, Invoice, Payment, Product, ReturnDocument, ReturnItem, StockMovement } from '../types';
+import { checkPaymentEvents, effectivePaymentAmount, invoiceLineNet, invoiceTotal } from '../utils';
+import { recordsById } from './indexes';
 export function daysAgoIso(days: number) {
   const date = new Date();
   date.setDate(date.getDate() - days);
@@ -30,28 +31,50 @@ export function onOrBefore(value: string, dateLimit: string) {
   return !!date && date <= dateLimit;
 }
 
-export function invoiceRawSubtotal(invoice: Invoice) {
-  return invoice.items.reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.unitPrice || 0), 0);
-}
-
 export function invoiceAmountForProduct(invoice: Invoice, productId: string) {
   if (!productId) return invoiceTotal(invoice);
-  const subtotal = invoiceRawSubtotal(invoice);
+  const subtotal = invoice.items.reduce((sum, item) => sum + invoiceLineNet(item), 0);
   if (subtotal <= 0) return 0;
   const selected = invoice.items
     .filter((item) => item.productId === productId)
-    .reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.unitPrice || 0), 0);
+    .reduce((sum, item) => sum + invoiceLineNet(item), 0);
   return invoiceTotal(invoice) * (selected / subtotal);
 }
 
-export function returnAmountForProduct(document: ReturnDocument, productId: string) {
+export function returnLineNet(item: ReturnItem, originalInvoice?: Invoice) {
+  const source = originalInvoice?.items.find((line) => line.id === item.originalItemId);
+  return source && source.qty > 0 ? item.qty * invoiceLineNet(source) / source.qty : item.qty * item.unitPrice;
+}
+
+export function returnAmountForProduct(document: Pick<ReturnDocument, 'items' | 'totalAmount'>, productId: string, originalInvoice?: Invoice) {
   if (!productId) return Number(document.totalAmount || 0);
-  const subtotal = document.items.reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.unitPrice || 0), 0);
+  const subtotal = document.items.reduce((sum, item) => sum + returnLineNet(item, originalInvoice), 0);
   if (subtotal <= 0) return 0;
   const selected = document.items
     .filter((item) => item.productId === productId)
-    .reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.unitPrice || 0), 0);
+    .reduce((sum, item) => sum + returnLineNet(item, originalInvoice), 0);
   return Number(document.totalAmount || 0) * (selected / subtotal);
+}
+
+export type CustomerReceiptEvent = { payment: Payment; date: string; amount: number };
+
+export function customerReceiptEvents(payments: Payment[], checks: CheckRecord[], from: string, to: string) {
+  const checksById = recordsById(checks);
+  const byCustomer = new Map<string, CustomerReceiptEvent[]>();
+  for (const payment of payments) {
+    if (payment.direction !== 'receipt' || payment.refundOfReturnId) continue;
+    const check = payment.checkId ? checksById.get(payment.checkId) : undefined;
+    const events = payment.method === 'check' ? checkPaymentEvents(payment, check) : [];
+    const entries = events.length
+      ? events.map(({ date, cleared }) => ({ payment, date, amount: cleared ? payment.amount : -payment.amount }))
+      : [{ payment, date: payment.date, amount: effectivePaymentAmount(payment, check ? [check] : []) }];
+    const included = entries.filter(({ date, amount }) => amount !== 0 && inRange(date, from, to));
+    if (!included.length) continue;
+    const existing = byCustomer.get(payment.customerId);
+    if (existing) existing.push(...included);
+    else byCustomer.set(payment.customerId, included);
+  }
+  return byCustomer;
 }
 
 export function productNames(invoice: Invoice, products: Product[], productId: string) {

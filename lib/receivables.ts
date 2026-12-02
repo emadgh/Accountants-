@@ -1,6 +1,7 @@
 import type { AccountAdjustment, CheckRecord, Invoice, InvoiceKind, Payment, ReturnDocument } from './types';
-import { invoiceTotal, normalizeDateKey, settledForInvoice } from './utils';
+import { invoiceOutstandingAmount, invoiceTotal, normalizeDateKey, settledForInvoice } from './utils';
 import { closedInvoiceAmount } from './balance-closures';
+import { validBusinessDate } from './domain/recurring-transactions';
 
 export interface ReceivableDueItem {
   id: string;
@@ -61,6 +62,21 @@ export function getReceivableDueItems(invoices: Invoice[], payments: Payment[], 
     .sort((left, right) => normalizeDateKey(left.dueDate).localeCompare(normalizeDateKey(right.dueDate)));
 }
 
+type OpenReceivableItem = Omit<ReceivableDueItem, 'installmentId'> & { installmentId?: string };
+
+export function getOpenReceivableItems(invoices: Invoice[], payments: Payment[], checks: CheckRecord[], returns: ReturnDocument[], adjustments: readonly AccountAdjustment[] = [], kind: InvoiceKind = 'sale'): OpenReceivableItem[] {
+  const dated = getReceivableDueItems(invoices, payments, checks, returns, adjustments, kind);
+  const undated = invoices
+    .filter((invoice) => invoice.kind === kind && (invoice.status === 'final' || invoice.status === 'partial')
+      && !invoice.dueDate && !invoice.installments?.length)
+    .map((invoice) => ({
+      id: invoice.id, invoiceId: invoice.id, invoiceNumber: invoice.number, customerName: invoice.customerName,
+      dueDate: '', amount: invoiceOutstandingAmount(invoice, payments, checks, returns, adjustments),
+    }))
+    .filter((item) => item.amount > 0.01);
+  return [...dated, ...undated];
+}
+
 export function getReceivableDueBuckets(
   invoices: Invoice[],
   payments: Payment[],
@@ -72,13 +88,38 @@ export function getReceivableDueBuckets(
 ) {
   const todayKey = normalizeDateKey(today);
   const throughKey = normalizeDateKey(throughDate);
-  const due = getReceivableDueItems(invoices, payments, checks, returns, adjustments);
-
-  return {
-    overdue: due.filter((item) => normalizeDateKey(item.dueDate) < todayKey),
-    upcoming: due.filter((item) => {
-      const dueKey = normalizeDateKey(item.dueDate);
-      return dueKey >= todayKey && dueKey <= throughKey;
-    }),
+  const buckets: Record<'overdue' | 'upcoming' | 'scheduled' | 'undated', OpenReceivableItem[]> = {
+    overdue: [], upcoming: [], scheduled: [], undated: [],
   };
+  for (const item of getOpenReceivableItems(invoices, payments, checks, returns, adjustments)) {
+    const dueKey = normalizeDateKey(item.dueDate);
+    if (!dueKey) buckets.undated.push(item);
+    else if (dueKey < todayKey) buckets.overdue.push(item);
+    else if (dueKey <= throughKey) buckets.upcoming.push(item);
+    else buckets.scheduled.push(item);
+  }
+  return buckets;
+}
+export function validCollectionFollowUp(value: NonNullable<Invoice['collectionFollowUp']>) {
+  return value && typeof value.note === 'string' && value.note.length <= 500
+    && (value.nextDate === undefined || validBusinessDate(value.nextDate));
+}
+
+export function receivableAgingByCustomer(
+  rows: ReadonlyArray<{ customerId: string; dueKey: string; amount: number }>,
+  today: string,
+) {
+  const grouped = new Map<string, { customerId: string; due: number; overdue30: number; overdue60: number; overdueOlder: number; undated: number }>();
+  const todayTime = Date.parse(today);
+  for (const { customerId, dueKey, amount } of rows) {
+    const row = grouped.get(customerId) ?? { customerId, due: 0, overdue30: 0, overdue60: 0, overdueOlder: 0, undated: 0 };
+    const daysLate = (todayTime - Date.parse(dueKey)) / 86_400_000;
+    if (!Number.isFinite(daysLate)) row.undated += amount;
+    else if (daysLate <= 0) row.due += amount;
+    else if (daysLate <= 30) row.overdue30 += amount;
+    else if (daysLate <= 60) row.overdue60 += amount;
+    else row.overdueOlder += amount;
+    grouped.set(customerId, row);
+  }
+  return [...grouped.values()];
 }

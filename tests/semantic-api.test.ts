@@ -6,7 +6,7 @@ import { NextRequest } from 'next/server';
 import { createEmptyAccountingData } from '../lib/data';
 import { normalizeAccountingData } from '../lib/domain/shared';
 import { parseAccountingBackup } from '../lib/backup';
-import { invoicePaymentPosition, openingPaymentCapacity, paymentCapacity, unappliedReceipts } from '../lib/domain/payment-capacity';
+import { invoicePaymentPosition, openingCreditPosition, openingPaymentCapacity, paymentCapacity, unappliedReceipts } from '../lib/domain/payment-capacity';
 import { getReceivableDueItems } from '../lib/receivables';
 import { buildCustomerLedger, customerNetBalance } from '../lib/utils';
 import { todayIso } from '../lib/standards';
@@ -275,6 +275,74 @@ describe('server owned financial commands', () => {
     const changed = await read();
     const unlock = await submit('setFinancialPeriodLock', ['', 'بازگشایی آزمایشی'], changed.revision);
     expect(unlock.status, JSON.stringify(await unlock.clone().json())).toBe(200);
-    expect((await read()).data.settings.financialPeriodLock?.map(({ through }) => through)).toEqual(['2026-01-31', '']);
+    const unlocked = await read();
+    expect(unlocked.data.settings.financialPeriodLock?.map(({ through }) => through)).toEqual(['2026-01-31', '']);
+
+    const creditCustomer = { ...openingCustomer, id: 'opening-credit-customer', code: 'C3', openingBalance: -150 };
+    const creditCustomerSaved = await submit('upsertCustomer', [creditCustomer], unlocked.revision);
+    expect(creditCustomerSaved.status, JSON.stringify(await creditCustomerSaved.clone().json())).toBe(200);
+    const beforeCreditInvoice = await read();
+    expect((await submit('upsertCustomer', [{ ...creditCustomer, openingBalance: -300 }], beforeCreditInvoice.revision)).status).toBe(400);
+    const creditInvoice = {
+      ...invoice, id: 'opening-credit-invoice', number: 'S-OPENING-CREDIT', customerId: creditCustomer.id,
+      items: [{ ...invoice.items[0], id: 'opening-credit-line', productId: undefined, qty: 1 }],
+    };
+    const creditInvoiceSaved = await submit('finalizeInvoice', [creditInvoice], beforeCreditInvoice.revision);
+    expect(creditInvoiceSaved.status, JSON.stringify(await creditInvoiceSaved.clone().json())).toBe(200);
+    const beforeCredit = await read();
+    expect((await submit('applyOpeningCredit', [creditInvoice.id, 101], beforeCredit.revision)).status).toBe(400);
+    expect((await submit('applyOpeningCredit', [openingInvoice.id, 1], beforeCredit.revision)).status).toBe(400);
+    const appliedCredit = await submit('applyOpeningCredit', [creditInvoice.id, 100], beforeCredit.revision);
+    expect(appliedCredit.status, JSON.stringify(await appliedCredit.clone().json())).toBe(200);
+    const afterCredit = await read();
+    const creditPayment = afterCredit.data.payments.find((row) => row.method === 'opening-credit')!;
+    expect(creditPayment).toMatchObject({ customerId: creditCustomer.id, invoiceId: creditInvoice.id, amount: 100 });
+    expect(openingCreditPosition(creditCustomer, afterCredit.data.payments)).toEqual({ credit: 150, applied: 100, available: 50 });
+    expect(afterCredit.data.invoices.find((row) => row.id === creditInvoice.id)?.status).toBe('settled');
+    expect(unappliedReceipts(afterCredit.data.payments, afterCredit.data.checks, afterCredit.data.adjustments).has(creditCustomer.id)).toBe(false);
+    const creditNet = (data: AccountingData) => customerNetBalance(creditCustomer.id, data.invoices, data.payments, data.checks, data.adjustments, creditCustomer.openingBalance, data.returns);
+    expect(creditNet(afterCredit.data)).toBe(creditNet(beforeCredit.data));
+    const payable = afterCredit.data.accounts.find((row) => row.systemKey === 'accounts-payable')!;
+    const creditJournal = afterCredit.data.journalEntries.find((row) => row.sourceId === creditPayment.id)!;
+    expect(creditJournal.lines).toEqual([
+      expect.objectContaining({ accountId: payable.id, debit: 100, credit: 0 }),
+      expect.objectContaining({ accountId: receivable.id, debit: 0, credit: 100 }),
+    ]);
+    expect((await parseAccountingBackup(JSON.stringify(afterCredit.data))).data.payments).toContainEqual(creditPayment);
+    expect((await submit('allocatePayment', [creditPayment.id, []], afterCredit.revision)).status).toBe(400);
+    const secondCreditInvoice = {
+      ...creditInvoice, id: 'second-credit-invoice', number: 'S-SECOND-OPENING-CREDIT',
+      items: [{ ...creditInvoice.items[0], id: 'second-credit-line' }],
+    };
+    const secondCreditInvoiceSaved = await submit('finalizeInvoice', [secondCreditInvoice], afterCredit.revision);
+    expect(secondCreditInvoiceSaved.status, JSON.stringify(await secondCreditInvoiceSaved.clone().json())).toBe(200);
+    const beforeSecondCredit = await read();
+    expect((await submit('applyOpeningCredit', [secondCreditInvoice.id, 51], beforeSecondCredit.revision)).status).toBe(400);
+    const appliedSecondCredit = await submit('applyOpeningCredit', [secondCreditInvoice.id, 50], beforeSecondCredit.revision);
+    expect(appliedSecondCredit.status, JSON.stringify(await appliedSecondCredit.clone().json())).toBe(200);
+    const afterSecondCredit = await read();
+    expect(openingCreditPosition(creditCustomer, afterSecondCredit.data.payments).available).toBe(0);
+    expect(afterSecondCredit.data.invoices.find((row) => row.id === secondCreditInvoice.id)?.status).toBe('partial');
+    const revokedCredit = await submit('deletePayment', [creditPayment.id, 'لغو تخصیص آزمایشی'], afterSecondCredit.revision);
+    expect(revokedCredit.status, JSON.stringify(await revokedCredit.clone().json())).toBe(200);
+    const afterRevocation = await read();
+    expect(openingCreditPosition(creditCustomer, afterRevocation.data.payments).available).toBe(100);
+    expect(paymentCapacity(creditInvoice, afterRevocation.data).outstanding).toBe(100);
+    expect(creditNet(afterRevocation.data)).toBe(creditNet(afterSecondCredit.data));
+    expect(afterRevocation.data.journalEntries.some((row) => row.reversalOf === creditJournal.id)).toBe(true);
+
+    const followUp = { note: 'تماس انجام شد', nextDate: '2026-12-10' };
+    const invalidFollowUp = await submit('setCollectionFollowUp', [secondCreditInvoice.id, { ...followUp, nextDate: '2026-02-30' }], afterRevocation.revision);
+    expect(invalidFollowUp.status).toBe(400);
+    const savedFollowUp = await submit('setCollectionFollowUp', [secondCreditInvoice.id, followUp], afterRevocation.revision);
+    expect(savedFollowUp.status, JSON.stringify(await savedFollowUp.clone().json())).toBe(200);
+    const afterFollowUp = await read();
+    expect(afterFollowUp.data.invoices.find((row) => row.id === secondCreditInvoice.id)?.collectionFollowUp).toEqual(followUp);
+    expect(afterFollowUp.data.journalEntries).toEqual(afterRevocation.data.journalEntries);
+    expect(afterFollowUp.data.stockMovements).toEqual(afterRevocation.data.stockMovements);
+    expect(afterFollowUp.data.payments).toEqual(afterRevocation.data.payments);
+    const clearedFollowUp = await submit('setCollectionFollowUp', [secondCreditInvoice.id, { note: '' }], afterFollowUp.revision);
+    expect(clearedFollowUp.status).toBe(200);
+    expect((await read()).data.invoices.find((row) => row.id === secondCreditInvoice.id)?.collectionFollowUp).toBeUndefined();
   });
 });

@@ -16,6 +16,13 @@ export function openingPaymentCapacity(customer: Pick<Customer, 'id' | 'openingB
   return { applied, reserved, outstanding, available: Math.max(0, outstanding - reserved) };
 }
 
+export function openingCreditPosition(customer: Pick<Customer, 'id' | 'openingBalance'>, payments: readonly Payment[]) {
+  const credit = Math.max(0, -Number(customer.openingBalance || 0));
+  const applied = payments.reduce((sum, payment) => payment.customerId === customer.id && payment.method === 'opening-credit'
+    ? sum + payment.amount : sum, 0);
+  return { credit, applied, available: Math.max(0, credit - applied) };
+}
+
 export function receiptEffectiveDate(payment: Payment, checks: AccountingData['checks']) {
   const check = payment.method === 'check' ? recordsById(checks).get(payment.checkId || '') : undefined;
   return checkPaymentEvents(payment, check).at(-1)?.date ?? normalizeDateKey(payment.date);

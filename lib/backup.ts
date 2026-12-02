@@ -5,7 +5,8 @@ import { inspectZipArchive } from './zip-limits';
 import { buildOpeningJournal, normalizeAccounts } from './accounting';
 import { createEmptyAccountingData } from './data';
 import { withInvoiceStatuses } from './domain/invoice-engine';
-import { productKindForInvoice } from './domain/product-kind';
+import { productKindForInvoice, productNumberIssues } from './domain/product-kind';
+import { expectedPaymentDirection } from './utils';
 
 const MAX_BACKUP_ARCHIVE_BYTES = 200 * 1024 * 1024;
 const MAX_BACKUP_EXPANDED_BYTES = 300 * 1024 * 1024;
@@ -37,6 +38,7 @@ export interface AccountingBackupPreview {
   projects: number;
   attachments: number;
   warnings: string[];
+  blockingIssues: string[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -143,14 +145,20 @@ function validateAccountingShape(raw: unknown): AccountingData {
     moneyTransactions: arrayOrEmpty(raw.moneyTransactions) as AccountingData['moneyTransactions'],
     quotes, projects, attachments: arrayOrEmpty(raw.attachments) as AccountingData['attachments'], settings,
   };
-  data.payments = data.payments.map((payment, index) => ({
-    ...payment,
-    customerId: ensureLegacyCustomer(payment.customerId, '', payment.direction === 'payment' ? 'supplier' : 'customer'),
-    documentNumber: payment.documentNumber || `${payment.direction === 'payment' ? 'PY-' : 'R-'}${String(index + 1).padStart(6, '0')}`,
-    direction: payment.invoiceId
-      ? (data.invoices.find((invoice) => invoice.id === payment.invoiceId)?.kind === 'purchase' ? 'payment' : 'receipt')
-      : payment.direction || 'receipt',
-  }));
+  const invoicesById = new Map(invoices.map((invoice) => [invoice.id, invoice]));
+  data.payments = data.payments.map((payment, index) => {
+    const invoice = payment.invoiceId ? invoicesById.get(payment.invoiceId) : undefined;
+    const expected = invoice ? expectedPaymentDirection(invoice) : undefined;
+    const direction = payment.refundOfReturnId
+      ? payment.direction || (expected === 'receipt' ? 'payment' : 'receipt')
+      : expected || payment.direction || 'receipt';
+    return {
+      ...payment,
+      direction,
+      customerId: ensureLegacyCustomer(payment.customerId, '', direction === 'payment' ? 'supplier' : 'customer'),
+      documentNumber: payment.documentNumber || `${direction === 'payment' ? 'PY-' : 'R-'}${String(index + 1).padStart(6, '0')}`,
+    };
+  });
   data.checks = data.checks.map((check, index) => ({
     ...check, customerId: ensureLegacyCustomer(check.customerId, '', 'customer'),
     documentNumber: check.documentNumber || `C-${String(index + 1).padStart(6, '0')}`,
@@ -257,6 +265,8 @@ export async function parseAccountingBackup(text: string): Promise<{ data: Accou
   }
 
   const data = validateAccountingShape(rawData);
+  const rawProducts = (rawData as AccountingData).products;
+  const blockingIssues = data.products.flatMap((product, index) => productNumberIssues(product, undefined, rawProducts[index]));
   const profiles = Array.isArray(data.settings?.businessProfiles) ? data.settings.businessProfiles.length : 0;
 
   if (!data.accounts.length || !data.journalEntries.length) {
@@ -282,6 +292,7 @@ export async function parseAccountingBackup(text: string): Promise<{ data: Accou
       projects: data.projects.length,
       attachments: data.attachments.length,
       warnings,
+      blockingIssues,
     },
   };
 }

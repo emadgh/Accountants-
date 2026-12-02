@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEmptyAccountingData } from '../lib/data';
 import { todayIso } from '../lib/standards';
-import { getReceivableDueBuckets } from '../lib/receivables';
+import { getOpenReceivableItems, getReceivableDueBuckets } from '../lib/receivables';
 import type { Customer, Invoice, Payment, Product, ReturnDocument } from '../lib/types';
 import type { Quote } from '../lib/types';
 import { formatDocumentNumber } from '../lib/standards';
@@ -261,7 +261,7 @@ describe('accounting store flows', () => {
     expect(useAccountingStore.getState().saveInvoiceDraft(invalid)).toMatchObject({ ok: false });
   });
 
-  it('groups only outstanding sales due before today or within the next seven days', () => {
+  it('includes all open sales in follow-up, including undated and later invoices', () => {
     const withDueDate = (number: string, dueDate: string, status: Invoice['status'] = 'final') => {
       const document = invoice([{ id: `${number}_line`, description: 'خدمت', unit: 'پروژه', qty: 1, unitPrice: 100 }], number);
       document.status = status;
@@ -272,11 +272,19 @@ describe('accounting store flows', () => {
     const upcoming = withDueDate('DUE-2', '2026-01-10');
     const later = withDueDate('DUE-3', '2026-01-20');
     const settled = withDueDate('DUE-4', '2026-01-03', 'settled');
+    const undated = withDueDate('DUE-5', '', 'partial');
+    const draft = withDueDate('DUE-6', '', 'draft');
     const payment: Payment = { id: 'due_payment', documentNumber: 'RP-1', invoiceId: settled.id, customerId: customer.id, direction: 'receipt', method: 'cash', amount: 100, date: '2026-01-02' };
+    const invoices = [overdue, upcoming, later, settled, undated, draft];
+    const payments = [payment, { ...payment, id: 'undated_payment', invoiceId: undated.id, amount: 25 }];
 
-    const buckets = getReceivableDueBuckets([overdue, upcoming, later, settled], [payment], [], [], '2026-01-05', '2026-01-12');
+    const buckets = getReceivableDueBuckets(invoices, payments, [], [], '2026-01-05', '2026-01-12');
     expect(buckets.overdue.map((item) => item.invoiceId)).toEqual([overdue.id]);
     expect(buckets.upcoming.map((item) => item.invoiceId)).toEqual([upcoming.id]);
+    expect(buckets.scheduled.map((item) => item.invoiceId)).toEqual([later.id]);
+    expect(buckets.undated).toMatchObject([{ invoiceId: undated.id, dueDate: '', amount: 75 }]);
+    expect(Object.values(buckets).flat().map((item) => item.id).sort())
+      .toEqual(getOpenReceivableItems(invoices, payments, [], []).map((item) => item.id).sort());
   });
 
   it('allocates receipts to installments oldest first and still shows a late installment when the final due date is later', () => {

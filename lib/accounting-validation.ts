@@ -3,16 +3,17 @@ import { expectedPaymentDirection, invoiceTotal, normalizeDateKey, paymentIsEffe
 import { allocatedAmountForPayment, paymentAllocations, paymentsByInvoice, paymentShare, validPaymentAllocations } from './payment-allocations';
 import { validateReservationChange } from './domain/quote-reservations';
 import { validationScope } from './domain/validation-scope';
-import { productKindForInvoice } from './domain/product-kind';
+import { productKindForInvoice, productNumberIssues } from './domain/product-kind';
 import { withInvoiceStatuses } from './domain/invoice-engine';
 import { closedCreditByReceipt, closedInvoiceAmount, isBalanceClosureKind, isCreditClosureKind } from './balance-closures';
 import { PAYMENT_EPSILON } from './payment-allocations';
 import { systemAccountId } from './accounting';
-import { openingPaymentCapacity, receiptEffectiveDate } from './domain/payment-capacity';
+import { openingCreditPosition, openingPaymentCapacity, receiptEffectiveDate } from './domain/payment-capacity';
 import { invoicePostingIssue } from './domain/invoice-posting';
 import { settlementKind, validPaymentSettlement } from './domain/settlement-accounts';
 import { bankReconciliationHistoryValid } from './domain/bank-reconciliation';
-import { validRecurringTransaction } from './domain/recurring-transactions';
+import { validBusinessDate, validRecurringTransaction } from './domain/recurring-transactions';
+import { validCollectionFollowUp } from './receivables';
 import { registerHistoryValid } from './domain/register-closing';
 
 export interface AccountingValidationResult {
@@ -144,18 +145,17 @@ export function validateAccountingData(data: AccountingData, previousData?: Acco
     if (!['product', 'service'].includes(product.kind) || (product.invoiceKinds && Object.entries(product.invoiceKinds).some(([id, kind]) => !invoiceById.has(id) || !['product', 'service'].includes(kind)))) {
       return { ok: false, message: `نوع کالا/خدمت ${product.name} یا سابقه نوع آن معتبر نیست.` };
     }
-    const previous = previousProducts.get(product.id);
-    const validOrUnchangedLegacyValue = (key: 'salePrice' | 'buyPrice' | 'averageCost' | 'stock' | 'minStock') =>
-      finiteNonNegative(product[key]) || (previous !== undefined && product[key] === previous[key]);
-    if (!(['salePrice', 'buyPrice', 'averageCost', 'stock', 'minStock'] as const).every(validOrUnchangedLegacyValue)) {
-      return { ok: false, message: `قیمت یا موجودی کالای ${product.name} معتبر نیست.` };
-    }
+    const [numberIssue] = productNumberIssues(product, previousProducts.get(product.id));
+    if (numberIssue) return { ok: false, message: numberIssue };
     if (Object.values(product.customerPrices || {}).some((value) => !finiteNonNegative(value)) || Object.values(product.customerGroupPrices || {}).some((value) => !finiteNonNegative(value))) {
       return { ok: false, message: `قیمت ویژه کالای ${product.name} معتبر نیست.` };
     }
   }
 
   for (const invoice of scope.invoices) {
+    if (invoice.collectionFollowUp !== undefined && (invoice.kind !== 'sale' || !validCollectionFollowUp(invoice.collectionFollowUp))) {
+      return { ok: false, message: `پیگیری فاکتور ${invoice.number} معتبر نیست.` };
+    }
     if (!customerIds.has(invoice.customerId) || !data.settings.businessProfiles.some((item) => item.id === invoice.businessProfileId)) {
       return { ok: false, message: `مشتری یا مشخصات کسب‌وکار فاکتور ${invoice.number} معتبر نیست.` };
     }
@@ -218,13 +218,34 @@ export function validateAccountingData(data: AccountingData, previousData?: Acco
   const linkedChecks = new Set<string>();
   for (const payment of scope.payments) {
     if (!customerIds.has(payment.customerId) || !finiteNonNegative(payment.amount) || payment.amount <= 0
-      || !['cash', 'card', 'check', 'return-credit'].includes(payment.method)
+      || !['cash', 'card', 'check', 'return-credit', 'opening-credit'].includes(payment.method)
       || !validPaymentSettlement(data.accounts, payment.method, payment.settlementAccountId, false)) {
       return { ok: false, message: `مبلغ یا طرف حساب دریافت ${payment.documentNumber} معتبر نیست.` };
     }
     const invoice = payment.invoiceId ? invoiceById.get(payment.invoiceId) : undefined;
     if (payment.invoiceId && !invoice) return { ok: false, message: `فاکتور دریافت ${payment.documentNumber} پیدا نشد.` };
     if (invoice && invoice.customerId !== payment.customerId) return { ok: false, message: `طرف حساب دریافت ${payment.documentNumber} با فاکتور همخوانی ندارد.` };
+    if (payment.method === 'opening-credit') {
+      const customer = data.customers.find((item) => item.id === payment.customerId);
+      const position = customer && openingCreditPosition(customer, data.payments);
+      if (!position || position.credit <= 0 || position.applied > position.credit + PAYMENT_EPSILON
+        || !invoice || invoice.kind !== 'sale' || invoice.status === 'draft' || invoice.status === 'void'
+        || payment.direction !== 'receipt' || !validBusinessDate(payment.date) || payment.date < normalizeDateKey(invoice.date)
+        || payment.settlementAccountId !== undefined || payment.checkId !== undefined || payment.projectId !== undefined
+        || payment.refundOfReturnId !== undefined || payment.returnCredit !== undefined
+        || payment.allocations !== undefined || payment.openingAllocation !== undefined) {
+        return { ok: false, message: `تخصیص بستانکاری اول دوره در سند ${payment.documentNumber} معتبر نیست.` };
+      }
+      const reversed = new Set(data.journalEntries.map((entry) => entry.reversalOf));
+      const journals = data.journalEntries.filter((entry) => entry.sourceType === 'payment' && entry.sourceId === payment.id && !entry.reversalOf && !reversed.has(entry.id));
+      const payable = systemAccountId(data.accounts, 'accounts-payable');
+      const receivable = systemAccountId(data.accounts, 'accounts-receivable');
+      if (journals.length !== 1 || journals[0].date !== payment.date || journals[0].lines?.length !== 2
+        || !journals[0].lines.some((line) => line.accountId === payable && line.debit === payment.amount && line.credit === 0)
+        || !journals[0].lines.some((line) => line.accountId === receivable && line.debit === 0 && line.credit === payment.amount)) {
+        return { ok: false, message: `سند حسابداری تخصیص بستانکاری اول دوره ${payment.documentNumber} معتبر نیست.` };
+      }
+    }
     if (payment.projectId !== undefined && (payment.direction !== 'receipt' || payment.refundOfReturnId !== undefined || payment.returnCredit
       || !data.projects.some((item) => item.id === payment.projectId && item.customerId === payment.customerId))) {
       return { ok: false, message: `پروژهٔ دریافت علی‌الحساب ${payment.documentNumber} معتبر نیست.` };
@@ -510,6 +531,17 @@ export function validateAccountingData(data: AccountingData, previousData?: Acco
 }
 
 export function validateAccountingTransition(previous: AccountingData, next: AccountingData, paymentLinks?: ReadonlyMap<string, string>, allocationChanges?: ReadonlySet<string>): AccountingValidationResult {
+  const previousCustomers = new Map(previous.customers.map((item) => [item.id, item]));
+  const newCustomerOpenings = new Set<string>();
+  for (const customer of next.customers) {
+    const before = previousCustomers.get(customer.id);
+    if (before && Number(before.openingBalance || 0) !== Number(customer.openingBalance || 0)) {
+      return { ok: false, message: 'ماندهٔ اول دورهٔ طرف‌حساب پس از ثبت قابل تغییر نیست.' };
+    }
+    if (!before && Number.isFinite(customer.openingBalance) && customer.openingBalance !== 0) {
+      newCustomerOpenings.add('opening-customer-' + customer.id);
+    }
+  }
   const previousInvoices = new Map(previous.invoices.map((item) => [item.id, item]));
   const nextInvoices = new Map(next.invoices.map((item) => [item.id, item]));
   const changedInvoiceIds = new Set<string>();
@@ -624,7 +656,8 @@ export function validateAccountingTransition(previous: AccountingData, next: Acc
       : entry.sourceType === 'return' ? changedReturnIds.has(entry.sourceId)
         : entry.sourceType === 'payment' ? changedPaymentIds.has(entry.sourceId)
           : entry.sourceType === 'money-transaction' ? changedMoneyIds.has(entry.sourceId)
-            : changedAdjustmentIds.has(entry.sourceId) || changedMovementSourceIds.has(entry.sourceId) || entry.sourceId === 'opening-inventory';
+            : changedAdjustmentIds.has(entry.sourceId) || changedMovementSourceIds.has(entry.sourceId) || entry.sourceId === 'opening-inventory'
+              || (entry.date === 'ابتدای دوره' && entry.action === 'post' && newCustomerOpenings.has(entry.sourceId));
     if (!allowed) return { ok: false, message: `ثبت یا تغییر سند حسابداری «${entry.description}» از یک عملیات مالی معتبر نیامده است.` };
   }
   return { ok: true };

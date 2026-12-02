@@ -1,24 +1,28 @@
 import { describe, expect, it } from 'vitest';
 import { createEmptyAccountingData, createSeedData } from '../lib/data';
+import { createAccountingBackup, parseAccountingBackup } from '../lib/backup';
+import { nextRecurringDate } from '../lib/domain/recurring-transactions';
 import { normalizeAccountingData } from '../lib/domain/shared';
 import { executeDomainOperation } from '../lib/domain/engine';
 import { paymentCapacity, eligiblePaymentChecks } from '../lib/domain/payment-capacity';
 import { projectFinancialSummary } from '../lib/domain/project-summary';
+import { invoiceRelatedProjects } from '../lib/domain/project-invoice-lines';
 import { projectPurchaseInvoiceAllocation } from '../lib/accounting';
 import { productKindForInvoice } from '../lib/domain/product-kind';
 import { documentList } from '../lib/domain/document-list';
 import { validateAccountingData, validateAccountingTransition } from '../lib/accounting-validation';
-import { getReceivableDueItems } from '../lib/receivables';
+import { getReceivableDueItems, receivableAgingByCustomer } from '../lib/receivables';
+import { customerReceiptEvents, invoiceAmountForProduct, returnAmountForProduct } from '../lib/domain/report-calculations';
 import { financialStatements } from '../lib/domain/financial-statements';
 import { retailWalkInCustomer } from '../lib/domain/retail-customer';
 import { returnRefundCapacity } from '../lib/domain/return-refunds';
 import { customerNetBalance } from '../lib/utils';
 import { bankReconciliationPosition } from '../lib/domain/bank-reconciliation';
 import { readBankStatementCsv, suggestBankMatches } from '../lib/domain/bank-statement-csv';
-import { formatDocumentNumber } from '../lib/standards';
+import { formatDocumentNumber, normalizeStoredDate } from '../lib/standards';
 import { documentsAliasHref } from '../lib/document-routes';
 import { buildViewHref, getViewForPathname, invoiceReturnHref, projectHref } from '../components/app-routes';
-import type { Invoice, Payment, Project, ReturnDocument } from '../lib/types';
+import type { CheckRecord, Invoice, Payment, Project, ReturnDocument } from '../lib/types';
 
 function fixture() {
   const data = createEmptyAccountingData();
@@ -30,6 +34,50 @@ function fixture() {
 const filters = { q: '', status: 'all', from: '', to: '', customerId: '', projectId: '', balance: 'all' };
 
 describe('shared accounting domain', () => {
+  it('attributes invoice and return totals using the original line discounts', () => {
+    const { invoice } = fixture();
+    const first = { ...invoice.items[0], productId: 'free-service', qty: 1, unitPrice: 100_000, discount: 100_000 };
+    const second = { ...first, id: 'second', productId: 'paid-service', discount: 0 };
+    const sale = { ...invoice, items: [first, second], discount: 10_000, tax: 5_000, shipping: 0 };
+    expect(invoiceAmountForProduct(sale, 'free-service')).toBe(0);
+    expect(invoiceAmountForProduct(sale, 'paid-service')).toBe(95_000);
+    const document = { totalAmount: 95_000, items: sale.items.map((item) => ({ ...item, originalItemId: item.id })) };
+    expect(returnAmountForProduct(document, 'free-service', sale)).toBe(0);
+    expect(returnAmountForProduct(document, 'paid-service', sale)).toBe(95_000);
+  });
+
+  it('counts project advances once and uses check events, while excluding supplier refunds and non-cash credits', () => {
+    const payment: Payment = { id: 'advance', documentNumber: 'R-1', customerId: 'c1', date: '2026-01-01', direction: 'receipt',
+      amount: 100, method: 'cash', projectId: 'project', allocations: [{ invoiceId: 'one', amount: 40 }, { invoiceId: 'two', amount: 20 }] };
+    const check: CheckRecord = { id: 'check', documentNumber: 'C-1', customerId: 'c1', direction: 'received', amount: 20, dueDate: '2026-01-05',
+      number: '1', bank: '', owner: '', status: 'bounced', statusHistory: [{ date: '2026-01-01', status: 'pending' },
+        { date: '2026-01-09', status: 'cleared' }, { date: '2026-02-01', status: 'bounced' }] };
+    const payments: Payment[] = [payment,
+      { ...payment, id: 'supplier-refund', customerId: 'supplier', refundOfReturnId: 'return' },
+      { ...payment, id: 'opening-credit', method: 'opening-credit' },
+      { ...payment, id: 'return-credit', method: 'return-credit' },
+      { ...payment, id: 'check-receipt', method: 'check', amount: 20, checkId: check.id },
+      { ...payment, id: 'pending-receipt', method: 'check', checkId: 'pending' },
+      { ...payment, id: 'future', date: '2026-03-01' },
+    ];
+    const checks: CheckRecord[] = [check, { ...check, id: 'pending', status: 'pending', statusHistory: undefined }];
+    const january = customerReceiptEvents(payments, checks, '', '2026-01-31');
+    expect([...january.keys()]).toEqual(['c1']);
+    expect(january.get('c1')?.map(({ amount, date }) => [date, amount])).toEqual([['2026-01-01', 100], ['2026-01-09', 20]]);
+    expect(customerReceiptEvents(payments, checks, '2026-02-01', '2026-02-28').get('c1')?.map(({ amount }) => amount)).toEqual([-20]);
+  });
+
+  it('groups outstanding receivables by customer at aging boundaries', () => {
+    const rows = [
+      ...['2026-04-02', '2026-04-01', '2026-03-31', '2026-03-02', '2026-03-01', '2026-01-31', '2026-01-30', '']
+        .map((dueKey) => ({ customerId: 'c1', dueKey, amount: 1 })),
+      { customerId: 'c2', dueKey: '', amount: 23 },
+    ];
+    expect(receivableAgingByCustomer(rows, '2026-04-01')).toEqual([
+      { customerId: 'c1', due: 2, overdue30: 2, overdue60: 2, overdueOlder: 1, undated: 1 },
+      { customerId: 'c2', due: 0, overdue30: 0, overdue60: 0, overdueOlder: 0, undated: 23 },
+    ]);
+  });
   it('links an approved project milestone when the invoice posts and rejects a second invoice', () => {
     const { data, invoice } = fixture();
     const stage = { id: 'phase', title: 'تحویل سایت', billingAmount: 200 };
@@ -74,6 +122,28 @@ describe('shared accounting domain', () => {
     expect(posted.data.settings.recurringTransactions?.[0].nextDate).toBe('2026-01-31');
     expect(validateAccountingData(posted.data, added.data)).toEqual({ ok: true });
     expect(executeDomainOperation(posted.data, 'postRecurringTransaction', [template.id, template.nextDate]).result).toMatchObject({ ok: false });
+  });
+  it('uses the requested Jalali day, clamps short months and restores the requested day in the next month', async () => {
+    const { data } = fixture();
+    const date = normalizeStoredDate;
+    const schedule = { jalaliMonthDay: 31 };
+    expect(nextRecurringDate(date('1404/06/31'), schedule)).toBe(date('1404/07/30'));
+    expect(nextRecurringDate(date('1404/11/30'), schedule)).toBe(date('1404/12/29'));
+    expect(nextRecurringDate(date('1403/11/30'), schedule)).toBe(date('1403/12/30'));
+    expect(nextRecurringDate(date('1404/12/29'), schedule)).toBe(date('1405/01/31'));
+    const template = { id: 'monthly', ...schedule, nextDate: date('1404/06/31'), paused: false,
+      transaction: { kind: 'expense', amount: 25, description: 'اجاره', settlementAccountId: 'acct_cash', categoryAccountId: 'acct_general_expense' } };
+    for (const invalid of [{ ...template, jalaliMonthDay: 32 }, { ...template, intervalDays: 30 }]) {
+      expect(executeDomainOperation(data, 'addRecurringTransaction', [invalid]).result).toMatchObject({ ok: false });
+    }
+    const added = executeDomainOperation(data, 'addRecurringTransaction', [template]);
+    expect(added.result).toMatchObject({ ok: true });
+    const posted = executeDomainOperation(added.data, 'postRecurringTransaction', [template.id, template.nextDate]);
+    expect(posted.result).toMatchObject({ ok: true });
+    expect(posted.data.moneyTransactions).toHaveLength(1);
+    const backup = await parseAccountingBackup(await createAccountingBackup(posted.data));
+    expect(backup.data.settings.recurringTransactions?.[0]).toMatchObject({ jalaliMonthDay: 31, nextDate: date('1404/07/30') });
+    expect(validateAccountingData(backup.data)).toEqual({ ok: true });
   });
   it('closes a register against cash journals, preserves differences and can reverse a closing', () => {
     const { data, invoice } = fixture();
@@ -166,7 +236,7 @@ describe('shared accounting domain', () => {
     });
   });
 
-  it('keeps purchase return stock value aligned and receives a supplier refund against payables', () => {
+  it('keeps purchase return stock value aligned and receives and restores a supplier refund against payables', async () => {
     const { data, invoice } = fixture();
     const purchase: Invoice = { ...invoice, kind: 'purchase', discount: 30, shipping: 10, tax: 18 };
     const posted = executeDomainOperation(data, 'finalizeInvoice', [purchase]).data;
@@ -193,9 +263,12 @@ describe('shared accounting domain', () => {
     expect(validateAccountingData(refunded.data, returned.data)).toEqual({ ok: true });
     expect(refunded.data.payments[0].direction).toBe('receipt');
     expect(normalizeAccountingData(refunded.data).payments[0].direction).toBe('receipt');
+    const restored = await parseAccountingBackup(await createAccountingBackup(refunded.data));
+    expect(restored.data.payments[0].direction).toBe('receipt');
+    expect(validateAccountingData(restored.data)).toEqual({ ok: true });
   });
 
-  it('records a return refund on a fully paid invoice without changing the original receipt', () => {
+  it('records and restores a return refund without changing the original receipt', async () => {
     const { data, invoice } = fixture();
     const posted = executeDomainOperation(data, 'finalizeInvoice', [{ ...invoice, tax: 20 }]).data;
     const receipt: Payment = { id: 'paid', documentNumber: 'R-PAID', invoiceId: invoice.id, customerId: invoice.customerId,
@@ -238,6 +311,9 @@ describe('shared accounting domain', () => {
     expect(returnRefundCapacity(saved, refunded.data)).toEqual({ refunded: 110, available: 0 });
     expect(paymentCapacity(refunded.data.invoices[0], refunded.data).outstanding).toBe(0);
     expect(executeDomainOperation(refunded.data, 'voidReturn', [saved.id, 'نیاز به اصلاح']).result).toMatchObject({ ok: false });
+    const restored = await parseAccountingBackup(await createAccountingBackup(refunded.data));
+    expect(restored.data.payments).toEqual(refunded.data.payments);
+    expect(validateAccountingData(restored.data)).toEqual({ ok: true });
   });
   it('posts the walk-in customer, sale and mixed receipt together', () => {
     const { data, invoice } = fixture();
@@ -290,6 +366,10 @@ describe('shared accounting domain', () => {
     expect(projectFinancialSummary(next, site.id)).toMatchObject({ income: 90, received: 99 });
     expect(projectFinancialSummary(next, design.id)).toMatchObject({ income: 180, received: 198 });
     expect(documentList(next, 'sale', { ...filters, projectId: site.id }, invoice.date)).toHaveLength(1);
+    expect(invoiceRelatedProjects(next.invoices[0], next.projects).map(({ project, lineCount }) => [project.id, lineCount]))
+      .toEqual([[design.id, 1], [site.id, 1]]);
+    expect(invoiceRelatedProjects({ ...next.invoices[0], projectId: undefined }, next.projects))
+      .toMatchObject([{ project: { id: site.id }, lineCount: 1 }]);
     const invalid = structuredClone(next);
     invalid.projects.find((item) => item.id === design.id)!.invoiceAllocations = [{ invoiceId: invoice.id, lineIds: ['site-line'] }];
     expect(validateAccountingData(invalid, next).ok).toBe(false);

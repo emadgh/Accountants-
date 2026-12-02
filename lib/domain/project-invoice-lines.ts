@@ -56,3 +56,15 @@ export function projectInvoicePortion(invoice: Invoice, projectId: string, owner
     },
   };
 }
+
+export function invoiceRelatedProjects(invoice: Invoice, projects: readonly Project[]) {
+  const owners = invoice.kind === 'sale' ? projectLineOwners(projects).get(invoice.id) : undefined;
+  return projects.flatMap((project) => {
+    const direct = project.id === invoice.projectId;
+    if (!direct && !owners?.scopedProjects.has(project.id)) return [];
+    const lineCount = projectInvoicePortion(invoice, project.id, owners).lines.length;
+    return lineCount || (direct && !invoice.items.length && !owners?.scopedProjects.has(project.id))
+      ? [{ project, lineCount }]
+      : [];
+  });
+}

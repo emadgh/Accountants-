@@ -5,18 +5,22 @@ import { usePersistedAction } from '@/hooks/use-persisted-action';
 import { PaymentFields } from '@/components/forms/payment-fields';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { eligiblePaymentChecks, paymentCapacity } from '@/lib/domain/payment-capacity';
+import { Field } from '@/components/ui/field';
+import { FormattedInput } from '@/components/ui/formatted-input';
+import { FilterChoices } from '@/components/ui/table-toolbar';
+import { eligiblePaymentChecks, openingCreditPosition, paymentCapacity } from '@/lib/domain/payment-capacity';
 import { notify } from '@/lib/feedback';
+import { PAYMENT_EPSILON } from '@/lib/payment-allocations';
 import { todayIso } from '@/lib/standards';
 import { useAccountingStore } from '@/lib/store';
 import type { Invoice, Payment } from '@/lib/types';
-import { money, uid } from '@/lib/utils';
+import { money, normalizeDateKey, uid } from '@/lib/utils';
 import { useEffect, useState } from 'react';
 
-function emptyPayment(invoice: Invoice, documentNumber: string): Payment {
+function emptyPayment(invoice: Invoice): Payment {
   return {
     id: uid('pay'),
-    documentNumber,
+    documentNumber: '',
     customerId: invoice.customerId,
     invoiceId: invoice.id,
     direction: invoice.kind === 'sale' ? 'receipt' : 'payment',
@@ -30,13 +34,11 @@ function emptyPayment(invoice: Invoice, documentNumber: string): Payment {
 
 export function InvoicePaymentDialog({
   invoiceId,
-  documentNumber,
   suggestedAmount,
   open,
   onOpenChange,
 }: {
   invoiceId?: string | null;
-  documentNumber?: string;
   suggestedAmount?: number;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -49,7 +51,11 @@ export function InvoicePaymentDialog({
   const customers = useAccountingStore((state) => state.customers);
   const settings = useAccountingStore((state) => state.settings);
   const addPayment = useAccountingStore((state) => state.addPayment);
+  const reserveDocumentNumber = useAccountingStore((state) => state.reserveDocumentNumber);
+  const applyOpeningCredit = useAccountingStore((state) => state.applyOpeningCredit);
   const [form, setForm] = useState<Payment | null>(null);
+  const [method, setMethod] = useState<'payment' | 'opening-credit'>('payment');
+  const [creditAmount, setCreditAmount] = useState(0);
   const submission = usePersistedAction();
   const { busy, error: submitError, setError: setSubmitError } = submission;
   const capacity = invoice ? paymentCapacity(invoice, { payments, checks, returns, adjustments }) : { outstanding: 0, reserved: 0, available: 0 };
@@ -58,14 +64,19 @@ export function InvoicePaymentDialog({
   useEffect(() => {
     if (!open || !invoice) return;
     setForm({
-      ...emptyPayment(invoice, documentNumber || ''),
+      ...emptyPayment(invoice),
       amount: Math.min(available, suggestedAmount ?? available),
     });
     setSubmitError('');
-  }, [open, invoice?.id, documentNumber, suggestedAmount]); // eslint-disable-line react-hooks/exhaustive-deps
+    setMethod('payment');
+  }, [open, invoice?.id, suggestedAmount]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const direction = invoice?.kind === 'sale' ? 'receipt' : 'payment';
   const linkedCustomer = invoice ? customers.find((item) => item.id === invoice.customerId) : undefined;
+  const openingCredit = invoice?.kind === 'sale' && linkedCustomer ? openingCreditPosition(linkedCustomer, payments).available : 0;
+  const creditLimit = Math.min(available, openingCredit);
+  const canApplyCredit = !!invoice && invoice.status !== 'draft' && invoice.status !== 'void'
+    && normalizeDateKey(invoice.date) <= todayIso() && creditLimit > PAYMENT_EPSILON;
   const paymentCustomer = form ? customers.find((item) => item.id === form.customerId) : undefined;
   const availableChecks = eligiblePaymentChecks({ direction, customerId: form?.customerId || '' }, { payments, checks }, available);
   const invalid = !invoice || !form || !form.customerId || invoice.status === 'draft' || invoice.status === 'void' || available <= 0 ||
@@ -74,20 +85,52 @@ export function InvoicePaymentDialog({
 
   const submit = async () => {
     if (!invoice || !form || invalid) return;
-    const result = await submission.run(() => addPayment({ ...form, invoiceId: invoice.id, customerId: invoice.customerId || form.customerId, direction }), () => onOpenChange(false));
+    const result = await submission.run(() => addPayment({
+      ...form, documentNumber: form.documentNumber || reserveDocumentNumber(direction),
+      invoiceId: invoice.id, customerId: invoice.customerId || form.customerId, direction,
+    }), () => onOpenChange(false));
     if (!result.ok && result.message) notify(result.message, 'error');
+  };
+
+  const submitCredit = async () => {
+    if (!invoice || !canApplyCredit || creditAmount <= PAYMENT_EPSILON || creditAmount > creditLimit + PAYMENT_EPSILON) return;
+    await submission.run(() => applyOpeningCredit(invoice.id, creditAmount), () => {
+      notify('بستانکاری اول دوره به فاکتور تخصیص یافت.', 'success');
+      onOpenChange(false);
+    });
   };
 
   return <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
     <DialogContent>
       <AccountingRecoveryNotice /><DialogHeader>
-        <DialogTitle className="text-lg font-black">{direction === 'receipt' ? 'دریافت وجه فاکتور' : 'پرداخت فاکتور'}</DialogTitle>
+        <DialogTitle className="text-lg font-black">{direction === 'receipt' ? 'تسویهٔ فاکتور فروش' : 'پرداخت فاکتور'}</DialogTitle>
         <DialogDescription className="text-sm leading-6 text-slate-500">
           {invoice ? `${invoice.kind === 'sale' ? 'فاکتور فروش' : 'فاکتور خرید'} ${invoice.number} · ${paymentCustomer?.name || linkedCustomer?.name || invoice.customerName} · مانده ${money(remaining)} ${settings.currency}` : 'فاکتور پیدا نشد.'}
-          {' مبلغ مانده به‌صورت پیش‌فرض وارد شده است؛ برای ثبت بخشی از آن، مبلغ را کمتر کنید.'}
         </DialogDescription>
       </DialogHeader>
-      {form && <div className="grid gap-3 sm:grid-cols-2">
+      {(canApplyCredit || method === 'opening-credit') && <fieldset disabled={busy}>
+        <FilterChoices label="روش تسویه" value={method} options={[
+          { value: 'payment', label: 'دریافت وجه' },
+          { value: 'opening-credit', label: 'بستانکاری اول دوره' },
+        ]} onChange={(value) => {
+          setSubmitError('');
+          if (value === 'opening-credit') setCreditAmount(creditLimit);
+          setMethod(value);
+        }} />
+      </fieldset>}
+      {method === 'opening-credit' && <div className="grid gap-3">
+        <p className="text-sm text-slate-600">بستانکاری اول دورهٔ قابل استفاده: {money(openingCredit, 4)} {settings.currency}</p>
+        <Field label="مبلغ تخصیص" description={`حداکثر تخصیص به این فاکتور: ${money(creditLimit, 4)} ${settings.currency}`}>
+          <FormattedInput value={creditAmount} onValueChange={setCreditAmount} allowDecimal disabled={busy} />
+        </Field>
+        {submitError && <p className="text-xs text-rose-600" role="alert">{submitError}</p>}
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>انصراف</Button>
+          <Button disabled={busy || !canApplyCredit || creditAmount <= PAYMENT_EPSILON || creditAmount > creditLimit + PAYMENT_EPSILON}
+            onClick={submitCredit}>{busy ? 'در حال ثبت…' : 'تخصیص بستانکاری'}</Button>
+        </div>
+      </div>}
+      {form && method === 'payment' && <div className="grid gap-3 sm:grid-cols-2">
         <div className="rounded-xl bg-slate-50 px-3 py-2 text-sm sm:col-span-2">
           <span className="font-bold">شماره سند:</span> {form.documentNumber || 'هنگام ثبت تعیین می‌شود'}
           <span className="mr-4 font-bold">طرف حساب:</span> {paymentCustomer?.name || linkedCustomer?.name || invoice?.customerName || '—'}

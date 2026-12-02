@@ -9,6 +9,7 @@ import { seedData } from '../data';
 import { INVOICE_TEMPLATES, isInvoicePaperSize, isInvoiceTemplateId } from '../invoice-templates';
 import { closedInvoiceAmount } from '../balance-closures';
 import { paymentsByInvoice } from '../payment-allocations';
+import { validCollectionFollowUp } from '../receivables';
 import { formatDocumentNumber } from '../standards';
 import type {
   BusinessSettings,
@@ -29,7 +30,7 @@ import { retailWalkInCustomer } from './retail-customer';
 import { validPaymentSettlement } from './settlement-accounts';
 import { appendAudit, appendReturnAudit, applyInvoiceInventory, applyReturnInventory, isPosted, normalizeForDraft, normalizeReturnItems, partialInvoiceContentSignature, validateInstallments, validatePosting, validateReturn, withInvoiceStatuses } from './shared';
 
-export function documentsActions({ set, get, uid = randomUid }: DomainContext): Pick<import('./shared').AccountingState, 'reserveDocumentNumber' | 'saveInvoiceDraft' | 'setInvoiceTemplate' | 'setInvoicePaperSize' | 'setPurchaseDueDate' | 'finalizeInvoice' | 'finalizeInvoiceWithPayment' | 'reviseInvoice' | 'voidInvoice' | 'deleteInvoice' | 'saveReturnDraft' | 'finalizeReturn' | 'voidReturn' | 'deleteReturn'> {
+export function documentsActions({ set, get, uid = randomUid }: DomainContext): Pick<import('./shared').AccountingState, 'reserveDocumentNumber' | 'saveInvoiceDraft' | 'setInvoiceTemplate' | 'setInvoicePaperSize' | 'setPurchaseDueDate' | 'setCollectionFollowUp' | 'finalizeInvoice' | 'finalizeInvoiceWithPayment' | 'reviseInvoice' | 'voidInvoice' | 'deleteInvoice' | 'saveReturnDraft' | 'finalizeReturn' | 'voidReturn' | 'deleteReturn'> {
   return {
     reserveDocumentNumber: (key) => {
       const state = get();
@@ -284,6 +285,20 @@ export function documentsActions({ set, get, uid = randomUid }: DomainContext): 
       return { ok: true, invoice: next };
     },
 
+    setCollectionFollowUp: (id, followUp) => {
+      const { invoices } = get();
+      const invoice = invoices.find((item) => item.id === id);
+      if (!invoice || invoice.kind !== 'sale' || !isPosted(invoice.status)) {
+        return { ok: false, message: 'فاکتور فروش قطعی پیدا نشد.' };
+      }
+      if (!validCollectionFollowUp(followUp)) return { ok: false, message: 'تاریخ پیگیری یا متن یادداشت معتبر نیست. یادداشت تا ۵۰۰ نویسه مجاز است.' };
+      const { nextDate } = followUp;
+      const note = followUp.note.trim();
+      const collectionFollowUp = note || nextDate ? { note, nextDate } : undefined;
+      set({ invoices: invoices.map((item) => item === invoice ? { ...invoice, collectionFollowUp } : item) });
+      return { ok: true };
+    },
+
     reviseInvoice: (invoice, reason) => {
       const state = get();
       const previous = state.invoices.find((item) => item.id === invoice.id);
@@ -333,6 +348,7 @@ export function documentsActions({ set, get, uid = randomUid }: DomainContext): 
       const base: Invoice = {
         ...invoice,
         number: previous.number,
+        collectionFollowUp: previous.collectionFollowUp,
         postingVersion: previous.postingVersion,
         status: previous.status,
         revision,

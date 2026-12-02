@@ -32,7 +32,7 @@ import { formatPersianDate, todayIso, toPersianDigits } from '@/lib/standards';
 import { flushAccountingPersistence } from '@/lib/storage';
 import { paymentAllocations } from '@/lib/payment-allocations';
 import { recordsById } from '@/lib/domain/indexes';
-import { openingPaymentCapacity } from '@/lib/domain/payment-capacity';
+import { openingCreditPosition, openingPaymentCapacity } from '@/lib/domain/payment-capacity';
 import { useAccountingStore } from '@/lib/store';
 import type { CustomerLedgerEntry, InvoiceKind } from '@/lib/types';
 import { buildCustomerLedger, cn, money, normalizeDateKey, uid } from '@/lib/utils';
@@ -98,6 +98,7 @@ export function CustomerLedgerView({
   const customer = customers.find((item) => item.id === selectedId);
   const ledgerHref = buildViewHref('ledger', { customerId: customer?.id, from: fromDate, to: toDate, type: filter === 'all' ? undefined : filter });
   const opening = customer && (customer.openingBalance ?? 0) > 0 ? openingPaymentCapacity(customer, { payments, checks }) : null;
+  const openingCredit = customer && customer.openingBalance < 0 ? openingCreditPosition(customer, payments) : null;
   const ledger = useMemo(
     () => customer ? buildCustomerLedger(customer, invoices, payments, checks, adjustments, returns) : [],
     [customer, invoices, returns, payments, checks, adjustments]
@@ -211,7 +212,7 @@ export function CustomerLedgerView({
               const payment = paymentId ? paymentsById.get(paymentId) : undefined;
               const allocationCount = payment ? paymentAllocations(payment).length : 0;
               const hasOpeningAllocation = !!payment?.openingAllocation;
-              const canAllocate = payment && !payment.refundOfReturnId && (entry.effective || entry.status === 'pending' || allocationCount > 0 || hasOpeningAllocation);
+              const canAllocate = payment && payment.method !== 'opening-credit' && !payment.refundOfReturnId && (entry.effective || entry.status === 'pending' || allocationCount > 0 || hasOpeningAllocation);
               const allocationAction = payment?.direction === 'receipt' ? 'تخصیص دریافت' : 'تخصیص پرداخت';
               const allocationSummary = [allocationCount ? `${toPersianDigits(allocationCount)} فاکتور` : '', hasOpeningAllocation ? 'اول دوره' : ''].filter(Boolean).join(' و ');
               const reference = entry.reference || (href ? 'نمایش سند' : 'جزئیات');
@@ -226,6 +227,12 @@ export function CustomerLedgerView({
                 {entry.note && <div className="mt-1 max-w-[360px] text-[11px] leading-5 text-slate-500">{entry.note}</div>}
                 {entry.kind === 'opening' && opening && <div className="mt-1 text-[11px] leading-5 text-slate-500">
                   ماندهٔ پرداخت‌نشده {money(opening.outstanding, 4)} {settings.currency}
+                </div>}
+                {entry.kind === 'opening' && openingCredit && <div className="mt-1 text-[11px] leading-5 text-slate-500">
+                  بستانکاری قابل تخصیص {money(openingCredit.available, 4)} {settings.currency}
+                </div>}
+                {payment?.method === 'opening-credit' && <div className="mt-1 text-[11px] leading-5 text-slate-500">
+                  مبلغ تخصیص {money(payment.amount, 4)} {settings.currency}
                 </div>}
                 {!entry.effective && entry.nominalAmount ? <div className="mt-1 text-[10px] text-amber-600">مبلغ اسمی {money(entry.nominalAmount)}؛ بدون اثر در مانده</div> : null}
               </td>

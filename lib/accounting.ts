@@ -323,12 +323,15 @@ export function journalForReturn(
 export function journalForPayment(payment: Payment, accounts: Account[]) {
   if (payment.method === 'return-credit') return [];
   const amount = Number(payment.amount || 0);
-  const settlement = payment.settlementAccountId ?? systemAccountId(accounts, paymentSettlementKind(payment.method));
+  const openingCredit = payment.method === 'opening-credit';
+  const settlement = openingCredit ? systemAccountId(accounts, 'accounts-payable')
+    : payment.settlementAccountId ?? systemAccountId(accounts, paymentSettlementKind(payment.method));
   const direction = payment.direction;
   const counterAccount = systemAccountId(accounts, (direction === 'receipt') !== Boolean(payment.refundOfReturnId) ? 'accounts-receivable' : 'accounts-payable');
   const result = entry(
     payment.date,
-    payment.refundOfReturnId ? 'استرداد وجه مرجوعی' : direction === 'receipt' ? 'دریافت از طرف حساب' : 'پرداخت به طرف حساب',
+    openingCredit ? 'تهاتر بستانکاری اول دوره با فاکتور'
+      : payment.refundOfReturnId ? 'استرداد وجه مرجوعی' : direction === 'receipt' ? 'دریافت از طرف حساب' : 'پرداخت به طرف حساب',
     'payment',
     payment.id,
     payment.reference,
@@ -537,7 +540,7 @@ export function buildOpeningJournal(data: AccountingData, accounts: Account[]) {
         entries.push(...(cleared ? journalForPayment({ ...normalized, date }, accounts)
           : reverseActiveSourceEntries(entries, 'payment', payment.id, date, 'برگشت اثر چک ' + check?.number, 'status-reversal')));
       }
-    } else if (effectivePaymentAmount(normalized, data.checks || []) > 0) {
+    } else if (normalized.method === 'opening-credit' || effectivePaymentAmount(normalized, data.checks || []) > 0) {
       entries.push(...journalForPayment(normalized, accounts));
     }
   }

@@ -44,7 +44,7 @@ const emptyPayment = (direction: Payment['direction'] = 'receipt', documentNumbe
   id: uid('pay'), documentNumber, customerId, invoiceId: '', direction, method: 'cash',
   amount: 0, date: todayIso(), reference: '', notes: '',
 });
-const paymentMethods: Record<Payment['method'], string> = { cash: 'نقدی', card: 'کارت / واریز', check: 'چک', 'return-credit': 'اعتبار مرجوعی' };
+const paymentMethods: Record<Payment['method'], string> = { cash: 'نقدی', card: 'کارت / واریز', check: 'چک', 'return-credit': 'اعتبار مرجوعی', 'opening-credit': 'بستانکاری اول دوره' };
 
 export function PaymentsView() {
   const submission = usePersistedAction();
@@ -53,7 +53,7 @@ export function PaymentsView() {
   const [open, setOpen] = useState(false);
   const [formError, setFormError] = useState('');
   const [allocatingId, setAllocatingId] = useUrlValue<string>('allocateId', '');
-  const allocating = payments.find((payment) => payment.id === allocatingId);
+  const allocating = payments.find((payment) => payment.id === allocatingId && payment.method !== 'opening-credit');
   const [paymentId, selectPayment] = useRecordId();
   const selectedPayment = payments.find((payment) => payment.id === paymentId);
   const closedCredit = closedCreditByReceipt(adjustments);
@@ -100,7 +100,7 @@ export function PaymentsView() {
   const directionOf = (payment: Payment) => resolvedPaymentDirection(payment, invoiceFor(payment));
   const detailCheck = checks.find((check) => check.id === selectedPayment?.checkId);
   const detailHasAllocations = !!selectedPayment && (paymentAllocations(selectedPayment).length > 0 || !!selectedPayment.openingAllocation || selectedClosedCredit > 0);
-  const detailCanAllocate = selectedPayment && !selectedPayment.refundOfReturnId && !selectedPayment.returnCredit && (detailHasAllocations || detailCheck?.status === 'pending' || effectivePaymentAmount(selectedPayment, checks) > 0);
+  const detailCanAllocate = selectedPayment && selectedPayment.method !== 'opening-credit' && !selectedPayment.refundOfReturnId && !selectedPayment.returnCredit && (detailHasAllocations || detailCheck?.status === 'pending' || effectivePaymentAmount(selectedPayment, checks) > 0);
 
   const list = payments.filter((payment) =>
     (directionFilter === 'all' || directionOf(payment) === directionFilter) &&
@@ -175,12 +175,12 @@ export function PaymentsView() {
     const targetCount = allocations.length + Number(!!payment.openingAllocation) + Number(closedAmount > 0);
     const remaining = Math.max(0, payment.amount - allocatedAmountForPayment(payment) - closedAmount);
     return { payment, direction, check, effective, allocations, targetCount, remaining,
-      canAllocate: !payment.refundOfReturnId && !payment.returnCredit && (effective || check?.status === 'pending' || targetCount > 0) };
+      canAllocate: payment.method !== 'opening-credit' && !payment.refundOfReturnId && !payment.returnCredit && (effective || check?.status === 'pending' || targetCount > 0) };
   });
   const columns: RecordColumn<typeof rows[number]>[] = [
     { id: 'number', title: 'سند', className: 'whitespace-nowrap', sortValue: ({ payment }) => payment.documentNumber, cell: ({ payment, direction }) => <>
       <span className={tint.marker}><RecordAction onOpen={() => setSelectedPayment(payment)}><bdi>{payment.documentNumber}</bdi></RecordAction></span>
-      <span className="block text-xs text-slate-500">{payment.returnCredit ? 'تخصیص' : payment.refundOfReturnId ? 'استرداد مرجوعی' : direction === 'receipt' ? 'دریافت' : 'پرداخت'} · {paymentMethods[payment.method]}</span>
+      <span className="block text-xs text-slate-500">{payment.returnCredit || payment.method === 'opening-credit' ? 'تخصیص' : payment.refundOfReturnId ? 'استرداد مرجوعی' : direction === 'receipt' ? 'دریافت' : 'پرداخت'} · {paymentMethods[payment.method]}</span>
     </> },
     { id: 'date', title: 'تاریخ', className: 'whitespace-nowrap', sortValue: ({ payment }) => normalizeDateKey(payment.date), cell: ({ payment }) => formatPersianDate(payment.date) },
     { id: 'customer', title: 'طرف حساب', sortValue: ({ payment }) => customerName(payment.customerId), cell: ({ payment }) => <RecordAction href={buildViewHref('ledger', { customerId: payment.customerId })}>{customerName(payment.customerId)}</RecordAction> },
@@ -265,7 +265,8 @@ export function PaymentsView() {
       title={'سند ' + (selectedPayment?.documentNumber || '')}
       description={selectedPayment?.notes || undefined}
       fields={selectedPayment ? [
-        { label: 'نوع', value: selectedPayment.returnCredit ? <RecordAction href={buildViewHref('returns', { recordId: selectedPayment.returnCredit.returnId })}>تخصیص از مرجوعی</RecordAction> : selectedPayment.refundOfReturnId ? 'استرداد مرجوعی' : directionOf(selectedPayment) === 'receipt' ? 'دریافت' : 'پرداخت' },
+        { label: 'نوع', value: selectedPayment.method === 'opening-credit' ? 'تهاتر'
+          : selectedPayment.returnCredit ? <RecordAction href={buildViewHref('returns', { recordId: selectedPayment.returnCredit.returnId })}>تخصیص از مرجوعی</RecordAction> : selectedPayment.refundOfReturnId ? 'استرداد مرجوعی' : directionOf(selectedPayment) === 'receipt' ? 'دریافت' : 'پرداخت' },
         { label: 'تاریخ', value: formatPersianDate(selectedPayment.date) },
         { label: 'طرف حساب', value: <RecordAction href={buildViewHref('ledger', { customerId: selectedPayment.customerId })}>{customerName(selectedPayment.customerId)}</RecordAction> },
         ...(selectedPayment.projectId ? [{ label: 'پروژه', value: <RecordAction href={buildViewHref('projects', { projectId: selectedPayment.projectId })}>{projects.find((item) => item.id === selectedPayment.projectId)?.title || 'باز کردن پروژه'}</RecordAction> }] : []),
@@ -283,7 +284,7 @@ export function PaymentsView() {
           params.delete('recordId');
           params.set('allocateId', selectedPayment.id);
         })}><Split className="size-4" /> ویرایش تخصیص</Button>}
-        <Button type="button" variant="danger" size="sm" onClick={() => void removePayment(selectedPayment)}><Trash2 className="size-4" /> حذف تراکنش</Button>
+        <Button type="button" variant="danger" size="sm" onClick={() => void removePayment(selectedPayment)}><Trash2 className="size-4" /> {selectedPayment.method === 'opening-credit' ? 'لغو تخصیص' : 'حذف تراکنش'}</Button>
       </div>}
     </RecordDetailsDialog>
     {allocating && <LedgerInvoicePicker key={allocating.id} payment={allocating} currency={settings.currency} onClose={() => setAllocatingId('')} />}
